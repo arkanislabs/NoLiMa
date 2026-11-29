@@ -1,11 +1,23 @@
 """
 The RAG search tool: a model asks for passages of a haystack with `search(query)` instead of receiving them in the
 prompt. `SearchSession` is the state of one episode (one needle placement): the chunk index, the search budget and
-the log of every search.
+the log of every search. `run_search_episode` runs one episode with a Pydantic AI agent on OpenRouter.
 """
+import os
 from typing import Callable, Optional
 
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")   # before importing pydantic_ai: the banner breaks the tqdm bar
+
+import httpx
+from openai import AsyncOpenAI
+from pydantic_ai import Agent, RunContext, Tool, UnexpectedModelBehavior, UsageLimits
+from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings
+from pydantic_ai.providers.openrouter import OpenRouterProvider
+from pydantic_ai.tools import ToolDefinition
+
+from agent_transport import TURN_LOG, CachingTransport
 from rag import ChunkIndex, RAGConfig, add_usage, needle_ranks, rank_chunks, _zero_usage
+from request_cache import RequestCache
 
 SEARCH_TASK_TEMPLATE = "You will answer a question about a book. You cannot read the book directly, but you can search it with the `search` tool, which returns the passages of the book that best match your query. You can search as many times as you need, up to {max_searches} searches.\n\nUse the information in the passages you find to answer the question. Your answer should be short and based on either explicitly stated facts or strong, logical inferences.\n\nQuestion: {question}\n\n Return only the final answer with no additional explanation or reasoning."
 SEARCH_TOOL_DESCRIPTION = "Search the book. Returns the {top_k} passages that best match the query, best match first."
@@ -77,3 +89,90 @@ class SearchSession:
             "context_tokens": sum(b - a for s in self.searches for a, b in (self.index.spans[i] for i in s["retrieved"])),
             "embedding": embedding,
         }
+
+
+def build_search_model(model_config: dict, cache: Optional[RequestCache],
+                       inner_transport: Optional[httpx.AsyncBaseTransport] = None) -> OpenRouterModel:
+    """The agent's model: OpenRouter only, with the request cache under its HTTP client."""
+    if "openrouter.ai" not in model_config["api_url"] or model_config.get("openai_thinking_model", False):
+        raise ValueError("RAG tool mode needs an OpenRouter model config (\"openrouter.ai\" in api_url) "
+                         "without openai_thinking_model")
+    client = AsyncOpenAI(
+        api_key=model_config["api_key"],
+        base_url=model_config["api_url"],
+        max_retries=model_config["max_retries"],
+        timeout=model_config["timeout"],
+        http_client=httpx.AsyncClient(transport=CachingTransport(cache, inner_transport)),
+    )
+    return OpenRouterModel(model_config["model"], provider=OpenRouterProvider(openai_client=client))
+
+
+def search_model_settings(model_config: dict) -> OpenRouterModelSettings:
+    """The same generation settings as `build_request` sends for an OpenAI-compatible provider."""
+    settings = OpenRouterModelSettings(
+        max_tokens=int(model_config["max_tokens"]),
+        temperature=float(model_config["temperature"]),
+        top_p=float(model_config["top_p"]),
+        seed=43,
+    )
+    if "openrouter_provider" in model_config:
+        settings["openrouter_provider"] = model_config["openrouter_provider"]
+    if "openrouter_reasoning" in model_config:
+        settings["openrouter_reasoning"] = model_config["openrouter_reasoning"]
+    return settings
+
+
+async def _search(ctx: RunContext[SearchSession], query: str) -> str:
+    return await ctx.deps.search(query)
+
+
+async def _hide_when_budget_spent(ctx: RunContext[SearchSession], tool_def: ToolDefinition) -> Optional[ToolDefinition]:
+    """Leaves the tool out of the next request once the budget is spent, so the model has to answer."""
+    return tool_def if ctx.deps.budget_left > 0 else None
+
+
+def build_search_agent(model: OpenRouterModel, system_prompt: str, config: RAGConfig) -> Agent[SearchSession, str]:
+    tool = Tool(_search, name="search", prepare=_hide_when_budget_spent,
+                description=SEARCH_TOOL_DESCRIPTION.format(top_k=config.top_k))
+    return Agent(model, deps_type=SearchSession, output_type=str, system_prompt=system_prompt or (), tools=[tool])
+
+
+async def run_search_episode(agent: Agent[SearchSession, str], settings: OpenRouterModelSettings,
+                             session: SearchSession, user_prompt: str) -> dict:
+    """One needle placement: the agent's answer and its turns summed (the caller adds `rag`)."""
+    turns: list[dict] = []
+    token = TURN_LOG.set(turns)
+    error = None
+    try:
+        try:
+            run = await agent.run(user_prompt, deps=session, model_settings=settings,
+                                  usage_limits=UsageLimits(request_limit=session.config.max_searches + 2))
+            response = run.output
+        except UnexpectedModelBehavior as e:   # e.g. an empty answer cut off at max_tokens
+            response, error = "", e
+    finally:
+        TURN_LOG.reset(token)
+
+    def total(key: str) -> Optional[float]:
+        values = [turn[key] for turn in turns]
+        return None if any(v is None for v in values) else sum(values)
+
+    last = turns[-1] if turns else {}
+    result = {
+        "response": response,
+        "prompt_tokens": sum(turn["prompt_tokens"] or 0 for turn in turns),
+        "completion_tokens": sum(turn["completion_tokens"] or 0 for turn in turns),
+        "total_tokens": sum(turn["total_tokens"] or 0 for turn in turns),
+        "cached_tokens": sum(turn["cached_tokens"] or 0 for turn in turns),
+        "reasoning_tokens": total("reasoning_tokens"),
+        "cost": total("cost"),
+        "finish_reason": last.get("finish_reason"),
+        "provider": last.get("provider"),
+        "request_cache_hit": bool(turns) and all(turn["request_cache_hit"] for turn in turns),
+        "n_turns": len(turns),
+        "turns": turns,
+    }
+    if error is not None and result["finish_reason"] != "length":
+        result["finish_reason"] = "agent_error"
+        result["agent_error"] = str(error)
+    return result
