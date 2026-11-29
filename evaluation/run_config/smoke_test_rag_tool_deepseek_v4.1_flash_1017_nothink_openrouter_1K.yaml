@@ -1,4 +1,4 @@
-# RAG search-tool smoke test: 1 haystack x 2 tests x 26 depths = 52 requests, all answered from the full-context request cache.
+# RAG search-tool smoke test: 1 haystack x 2 tests x 26 depths = 52 episodes, each sent to the API turn by turn (none come from the full-context request cache).
 # Run from evaluation/:
 #   PYTHONPATH=../ TOKENIZERS_PARALLELISM=false uv run python -u run_tests.py --config run_config/smoke_test_rag_tool_deepseek_v4.1_flash_1017_nothink_openrouter_1K.yaml
 model_name: "deepseek_v4.1_flash_1017_nothink_openrouter"
@@ -17,7 +17,7 @@ haystack_files:
 test_names:
   - 0401_T17_C02_onehop
   - 0401_T17_C02_twohop
-# RAG baseline: answer from the top_k chunks of the haystack (hybrid BM25 + text-embedding-3-small, RRF k=60)
+# RAG search tool: each search(query) the model makes returns the top_k chunks of the haystack (hybrid BM25 + text-embedding-3-small, RRF k=60)
 rag:
   chunk_size: 1000
   chunk_overlap: 200

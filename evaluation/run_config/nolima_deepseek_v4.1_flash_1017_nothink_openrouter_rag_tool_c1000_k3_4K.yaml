@@ -12,7 +12,7 @@ document_depth_percent_max: 100
 document_depth_percent_intervals: 26
 metric: contains
 use_default_system_prompt: true
-# RAG baseline: answer from the top_k chunks of the haystack (hybrid BM25 + text-embedding-3-small, RRF k=60)
+# RAG search tool: each search(query) the model makes returns the top_k chunks of the haystack (hybrid BM25 + text-embedding-3-small, RRF k=60)
 rag:
   chunk_size: 1000
   chunk_overlap: 200

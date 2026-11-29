@@ -22,7 +22,8 @@ each context length, base score, threshold and effective length as defined in
 the NoLiMa paper, plus per-test scores, cut-offs, current and total cost and the
 model config, and, for RAG runs, the RAG settings and a retrieval table (needle
 retrieval rate by the run's method and by hybrid, BM25 and dense rank, score on retrieved and missed requests, embedding
-tokens and cost), and a warning when a run holds more than one file for the same
+tokens and cost), for tool-mode runs a Search tool table (searches per request, search cap hits, needle found
+by any or the first search, score), and a warning when a run holds more than one file for the same
 test, haystack and context length (those requests would be counted twice).
 
 The request cache (evaluation/results/request_cache/) is skipped: its entries are

@@ -17,7 +17,7 @@ haystack_files:
 test_names:
   - 0401_T17_C02_onehop
   - 0401_T17_C02_twohop
-# RAG baseline: answer from the top_k chunks of the haystack (hybrid BM25 + text-embedding-3-small, RRF k=60)
+# RAG search tool: each search(query) the model makes returns the top_k chunks of the haystack (hybrid BM25 + text-embedding-3-small, RRF k=60)
 rag:
   chunk_size: 1000
   chunk_overlap: 200
