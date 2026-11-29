@@ -134,3 +134,44 @@ def test_report_warns_when_a_run_mixes_rag_settings():
     loaded = [("a.json", result_data()), ("b.json", rag_data())]
     report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
     assert "Results mix 2 different RAG settings (no RAG counts as one); their scores are averaged together." in report
+
+
+def search_data():
+    data = result_data()
+    data["rag"] = {"chunk_size": 1000, "chunk_overlap": 200, "top_k": 3, "embedding_model": "e", "method": "hybrid",
+                   "mode": "tool", "max_searches": 10,
+                   "retriever": {"lexical": "bm25", "bm25_k1": 1.2, "bm25_b": 0.75, "rrf_k": 60},
+                   "embedding_config": {"model": "openai/text-embedding-3-small"}}
+    data["results"] = [res(0.001), res(0.002)]
+    searched, answered = data["results"]
+    searched["n_turns"], answered["n_turns"] = 3, 1
+    searched["rag"] = {"mode": "tool", "n_chunks": 10, "ranked": {}, "needle_chunks": [4], "n_searches": 2, "budget_refusals": 0,
+                       "searches": [{"query": "a", "retrieved": [0, 1, 2], "needle_rank": {"hybrid": 5}, "needle_retrieved": False,
+                                     "embedding": {}},
+                                    {"query": "b", "retrieved": [4, 1, 2], "needle_rank": {"hybrid": 1}, "needle_retrieved": True,
+                                     "embedding": {}}],
+                       "needle_retrieved": True, "first_search_needle_retrieved": False, "context_tokens": 4800,
+                       "embedding": {"texts_sent": 12, "cache_hits": 0, "tokens": 12000, "cost": 0.00024}}
+    answered["metric"] = 0
+    answered["rag"] = {"mode": "tool", "n_chunks": 10, "ranked": {}, "needle_chunks": [4], "n_searches": 0, "budget_refusals": 0,
+                       "searches": [], "needle_retrieved": False, "first_search_needle_retrieved": False, "context_tokens": 0,
+                       "embedding": {"texts_sent": 10, "cache_hits": 0, "tokens": 10000, "cost": 0.0002}}
+    return data
+
+
+def test_report_shows_search_tool_table():
+    loaded = [("x.json", search_data())]
+    report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
+    assert ("- **RAG:** `method` = `hybrid`, `mode` = `tool`, `max_searches` = 10, `chunk_size` = 1000, `chunk_overlap` = 200, "
+            "`top_k` = 3, `embedding_model` = `e`, ") in report
+    assert ("| Context length | Requests | Chunks / request | Searches / request | Hit search cap | Needle found (any search) "
+            "| Needle in first search | Score when found | Score when not found | Embedding tokens | Embedding cost |") in report
+    assert "| 1K | 2 | 10.0 | 1.0 | 0.0 | 50.0 | 0.0 | 100.0 | 0.0 | 22,000 | $0.0004 |" in report
+    assert "### Retrieval" not in report
+    assert "needle was not found whole in any chunk" not in report
+
+
+def test_summarized_result_counts_searches():
+    s = get_summarized_result(search_data())
+    assert s["n_searches"] == 2 and s["n_needle_retrieved"] == 1
+    assert "n_searches" not in get_summarized_result(rag_data())

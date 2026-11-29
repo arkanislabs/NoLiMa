@@ -15,6 +15,7 @@ RAG result files (a top-level `rag` block) also get
   n_needle_retrieved      requests whose needle chunk was among the top_k retrieved chunks
   embedding_tokens        tokens sent to the embedding model for the file's requests
   embedding_cost          USD the provider reported for those embeddings (empty when not reported)
+  n_searches              tool mode only: `search` calls the model made over the file's requests
 
 Report: per run (a parent_results_dir such as results/<run>/CL1K/), the score at
 each context length, base score, threshold and effective length as defined in
@@ -117,6 +118,8 @@ def get_summarized_result(data: dict) -> dict:
         data["n_needle_retrieved"] = sum(bool(r.get("needle_retrieved")) for r in rag_results)
         data["embedding_tokens"] = sum((r.get("embedding") or {}).get("tokens") or 0 for r in rag_results)
         data["embedding_cost"] = sum_or_none([(r.get("embedding") or {}).get("cost") for r in rag_results])
+        if rag.get("mode") == "tool":
+            data["n_searches"] = sum(r.get("n_searches") or 0 for r in rag_results)
         for key, value in rag.items():
             data[f"rag.{key}"] = value
     del data["result_dir"]
@@ -155,6 +158,9 @@ def summarize_runs(loaded: list) -> dict:
         rag_stats = defaultdict(lambda: {"n": 0, "chunks": 0, "context_tokens": 0, **{name + suffix: 0 for name in RANKINGS for suffix in ("", "_n")},
                                          "found": 0, "retrieved_correct": 0, "missed_correct": 0, "no_needle": 0,
                                          "embedding_tokens": 0, "embedding_costs": []})
+        search_stats = defaultdict(lambda: {"n": 0, "chunks": 0, "searches": 0, "hit_cap": 0, "found_any": 0, "found_first": 0,
+                                            "found_correct": 0, "missed_correct": 0, "turns": 0,
+                                            "embedding_tokens": 0, "embedding_costs": []})
         rag_settings = {}
         rag_files = 0
         test_scores = defaultdict(lambda: defaultdict(list))   # test -> length -> metrics
@@ -179,7 +185,20 @@ def summarize_runs(loaded: list) -> dict:
                 stats["current_cost"].append(current_cost(res))
                 stats["reasoning"].append(res.get("reasoning_tokens"))
                 test_scores[data["test_name"]][length].append(res["metric"])
-                if rag is not None and res.get("rag"):
+                if rag is not None and res.get("rag") and rag.get("mode", "inject") == "tool":
+                    r, ss = res["rag"], search_stats[length]
+                    ss["n"] += 1
+                    ss["chunks"] += r["n_chunks"]
+                    ss["searches"] += r["n_searches"]
+                    ss["hit_cap"] += r["n_searches"] == rag["max_searches"]
+                    ss["found_any"] += bool(r["needle_retrieved"])
+                    ss["found_first"] += bool(r["first_search_needle_retrieved"])
+                    ss["turns"] += res.get("n_turns") or 0
+                    ss["found_correct" if r["needle_retrieved"] else "missed_correct"] += res["metric"]
+                    embedding = r.get("embedding") or {}
+                    ss["embedding_tokens"] += embedding.get("tokens") or 0
+                    ss["embedding_costs"].append(embedding.get("cost"))
+                elif rag is not None and res.get("rag"):
                     r, ranks, top_k = res["rag"], res["rag"].get("needle_rank") or {}, rag["top_k"]
                     rs = rag_stats[length]
                     rs["n"] += 1
@@ -238,6 +257,7 @@ def summarize_runs(loaded: list) -> dict:
             "repeated_files": repeated_files,
             "rag": next((r for r in rag_settings.values() if r is not None), None),
             "rag_stats": dict(sorted(rag_stats.items())),
+            "search_stats": dict(sorted(search_stats.items())),
             "n_rag_settings": len(rag_settings),
         }
     return summaries
@@ -365,7 +385,10 @@ def build_report(summaries: dict, models: dict, results_dirs: list) -> str:
             lines += [f"- **Model config:** {len(s['configs'])} different configs (see warnings and the full configs below)"]
         if s["rag"] is not None:
             rag = s["rag"]
-            settings = [f"`method` = `{rag['method']}`"] + [f"`{k}` = {rag[k]}" for k in ("chunk_size", "chunk_overlap", "top_k")]
+            settings = [f"`method` = `{rag['method']}`"]
+            if rag.get("mode") == "tool":
+                settings += ["`mode` = `tool`", f"`max_searches` = {rag['max_searches']}"]
+            settings += [f"`{k}` = {rag[k]}" for k in ("chunk_size", "chunk_overlap", "top_k")]
             settings.append(f"`embedding_model` = `{rag['embedding_model']}`" if rag["embedding_model"] else "`embedding_model` = none")
             settings.append("`retriever` = `" + ", ".join(f"{k}={v}" for k, v in rag["retriever"].items()) + "`")
             lines += [f"- **RAG:** {', '.join(settings)}"]
@@ -435,6 +458,28 @@ def build_report(summaries: dict, models: dict, results_dirs: list) -> str:
                     pct(rs["retrieved_correct"] / rs["found"]) if rs["found"] else "--",
                     pct(rs["missed_correct"] / missed) if missed else "--",
                     f"{rs['embedding_tokens']:,}", format_cost(sum_or_none(rs["embedding_costs"])),
+                ])
+            lines += md_table(header, rows) + [""]
+
+        if s["search_stats"]:
+            lines += ["### Search tool", "",
+                      "The model searched the haystack with a `search` tool instead of receiving retrieved context. "
+                      "Hit search cap is the share (%) of requests that used all `max_searches`. "
+                      "Needle found is the share (%) of requests where any search returned a needle chunk, and in first search where the first one did; "
+                      "a request that answered without searching counts as not found. "
+                      "Score is accuracy (%) on the requests where the needle was found and on those where it was not. "
+                      "Embedding tokens and cost are what each result file recorded when it was written: texts served from the embedding cache count 0.", ""]
+            header = ["Context length", "Requests", "Chunks / request", "Searches / request", "Hit search cap", "Needle found (any search)",
+                      "Needle in first search", "Score when found", "Score when not found", "Embedding tokens", "Embedding cost"]
+            rows = []
+            for length, ss in s["search_stats"].items():
+                n, missed = ss["n"], ss["n"] - ss["found_any"]
+                rows.append([
+                    format_length(length), n, f"{ss['chunks'] / n:.1f}", f"{ss['searches'] / n:.1f}", pct(ss["hit_cap"] / n),
+                    pct(ss["found_any"] / n), pct(ss["found_first"] / n),
+                    pct(ss["found_correct"] / ss["found_any"]) if ss["found_any"] else "--",
+                    pct(ss["missed_correct"] / missed) if missed else "--",
+                    f"{ss['embedding_tokens']:,}", format_cost(sum_or_none(ss["embedding_costs"])),
                 ])
             lines += md_table(header, rows) + [""]
 
