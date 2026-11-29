@@ -13,6 +13,7 @@ from tqdm import tqdm
 import asyncio
 
 import numpy as np
+from tenacity import AsyncRetrying, retry_if_exception, stop_after_delay, wait_random
 
 from async_api_connector import APIConnector
 from env_utils import load_env, expand_env_vars, redact_secrets
@@ -24,6 +25,18 @@ from embeddings import DEFAULT_EMBEDDING_CACHE_DIR, Embedder, load_embedder
 from rag import RAGConfig, RETRIEVERS, build_index, retrieve_context
 from search_agent import (SEARCH_TASK_TEMPLATE, OpenRouterModel, SearchSession, build_search_agent, build_search_model,
                           run_search_episode, search_model_settings)
+from pydantic_ai.exceptions import ModelHTTPError, ModelRateLimitError   # after search_agent, which hides its banner
+
+
+# A rate-limited search episode is run again with the policy inject mode applies to RateLimitError
+# (`APIConnector._send`); its earlier turns replay from the request cache
+SEARCH_RETRY_WAIT = wait_random(1, 20)
+SEARCH_RETRY_STOP = stop_after_delay(300)
+
+
+def _is_rate_limited(error: BaseException) -> bool:
+    """Any 429, like openai's RateLimitError that inject mode retries."""
+    return isinstance(error, ModelRateLimitError) or (isinstance(error, ModelHTTPError) and error.status_code == 429)
 
 
 def result_file_name(model_name: str, test_name: str, haystack_path: str, context_length: int) -> str:
@@ -225,9 +238,12 @@ class NoLiMa_Tester:
         embed = self.embedder.embed if self.embedder is not None else None
         index = await build_index(text, self.rag, self.api_connector.encode, self.api_connector.decode, embed,
                                   encode_in_thread=self.api_connector.encode_in_thread)
-        session = SearchSession(index, needle, self.rag, embed)
         user_prompt = SEARCH_TASK_TEMPLATE.format(max_searches=self.rag.max_searches, question=question)
-        episode = await run_search_episode(self._search_agent, self._search_settings, session, user_prompt)
+        async for attempt in AsyncRetrying(reraise=True, wait=SEARCH_RETRY_WAIT, stop=SEARCH_RETRY_STOP,
+                                           retry=retry_if_exception(_is_rate_limited)):
+            with attempt:
+                session = SearchSession(index, needle, self.rag, embed)   # a fresh search log and budget per attempt
+                episode = await run_search_episode(self._search_agent, self._search_settings, session, user_prompt)
         info = session.log()
         if self._on_retrieval is not None:
             self._on_retrieval(info)

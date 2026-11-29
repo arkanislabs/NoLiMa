@@ -6,6 +6,7 @@ import httpx
 
 import numpy as np
 import pytest
+from tenacity import wait_none
 
 import async_api_connector
 import async_evaluate
@@ -360,3 +361,27 @@ def test_inject_result_files_are_unchanged(make_tester, sent, fake_embedder, tmp
 def test_search_mode_rejects_non_openrouter_models(make_tester, fake_embedder, tmp_path):
     with pytest.raises(ValueError, match="OpenRouter"):
         make_tester(str(tmp_path / "run"), rag=SEARCH_RAG)
+
+
+def test_rate_limited_search_episode_is_retried_with_a_fresh_session(make_tester, fake_embedder, monkeypatch, tmp_path):
+    monkeypatch.setattr(async_evaluate, "SEARCH_RETRY_WAIT", wait_none())   # the policy's 1-20 s wait, shortened
+    (tmp_path / "model_configs" / "fake.json").write_text(json.dumps(OPENROUTER_CONFIG))
+    statuses = []
+
+    async def handler(request):
+        body = json.loads(request.content)
+        await asyncio.sleep(0.01)
+        tool_messages = [m for m in body["messages"] if m["role"] == "tool"]
+        if tool_messages and 429 not in statuses:   # the first second turn is rate limited, once
+            statuses.append(429)
+            return httpx.Response(429, json={"error": {"message": "slow down", "code": 429}}, headers={"retry-after": "0"})
+        statuses.append(200)
+        return httpx.Response(200, json=completion(calls=["Kiasma"]) if not tool_messages else completion("Yuki"))
+
+    model = build_search_model(OPENROUTER_CONFIG, RequestCache(str(tmp_path / "cache")),
+                               inner_transport=httpx.MockTransport(handler))
+    results = make_tester(str(tmp_path / "run"), rag=SEARCH_RAG, search_model=model).evaluate()
+    assert statuses.count(429) == 1
+    assert [r["response"] for r in results] == ["Yuki"] * 3
+    # the retried episode's searches and budget start over: one search, as in the others
+    assert all(r["rag"]["n_searches"] == 1 and len(r["rag"]["searches"]) == 1 and r["n_turns"] == 2 for r in results)

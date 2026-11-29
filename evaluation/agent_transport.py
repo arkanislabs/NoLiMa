@@ -16,6 +16,9 @@ from request_cache import RequestCache, request_key
 
 AGENT_API_PROVIDER = "openrouter_agent"
 
+# Passed through on a non-2xx response (never cached), so the OpenAI client's own retries wait as the provider asks
+RETRY_HEADERS = ("retry-after", "retry-after-ms", "x-should-retry")
+
 # Each episode sets a fresh list before running its agent; the transport appends one summary per 2xx response.
 TURN_LOG: ContextVar[Optional[list]] = ContextVar("TURN_LOG", default=None)
 
@@ -69,7 +72,10 @@ class CachingTransport(httpx.AsyncBaseTransport):
             finish_reason = None
             if _is_success(response.status_code) and isinstance(payload, dict):
                 finish_reason = ((payload.get("choices") or [{}])[0]).get("finish_reason")
-            return {"status": response.status_code, "body": payload, "finish_reason": finish_reason}
+            output = {"status": response.status_code, "body": payload, "finish_reason": finish_reason}
+            if not _is_success(response.status_code):
+                output["headers"] = {k: response.headers[k] for k in RETRY_HEADERS if k in response.headers}
+            return output
 
         if self.cache is None:
             output, cache_hit = await send(record), False
@@ -79,7 +85,7 @@ class CachingTransport(httpx.AsyncBaseTransport):
         log = TURN_LOG.get()
         if log is not None and _is_success(output["status"]) and isinstance(output["body"], dict):
             log.append(turn_summary(output["body"], request_key(record), cache_hit))
-        return httpx.Response(output["status"], json=output["body"], request=request)
+        return httpx.Response(output["status"], json=output["body"], headers=output.get("headers"), request=request)
 
 
 def _json_body(request: httpx.Request) -> Optional[dict]:

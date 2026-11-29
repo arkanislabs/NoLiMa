@@ -141,3 +141,14 @@ def test_turn_summary_handles_missing_usage_fields():
         "total_tokens": None, "cached_tokens": None, "reasoning_tokens": None, "cost": None,
         "provider": None, "finish_reason": "length",
     }
+
+
+def test_error_responses_keep_the_retry_headers(tmp_path):
+    headers = {"retry-after": "2", "retry-after-ms": "1500", "x-should-retry": "true", "x-other": "dropped"}
+    responses = [httpx.Response(429, json={"error": "slow down"}, headers=headers),
+                 httpx.Response(200, json=completion(), headers=headers)]
+    transport = CachingTransport(RequestCache(str(tmp_path)), inner=httpx.MockTransport(lambda r: responses.pop(0)))
+    limited, ok = post(transport), post(transport)
+    assert limited.status_code == 429
+    assert {k: limited.headers.get(k) for k in headers} == {**headers, "x-other": None}
+    assert ok.status_code == 200 and "retry-after" not in ok.headers   # a 2xx is the cached record, as replayed
