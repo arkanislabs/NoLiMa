@@ -248,7 +248,7 @@ class NoLiMa_Tester:
             outputs["distractor"] = self.distractor
         if self.rag is not None:
             # RETRIEVERS is read here, not at import, so the file records the method that produced it
-            outputs["rag"] = {**dataclasses.asdict(self.rag), "retriever": dict(RETRIEVERS[self.rag.method])}
+            outputs["rag"] = {**self.rag.logged(), "retriever": dict(RETRIEVERS[self.rag.method])}
             if self.embedder is not None:
                 outputs["rag"]["embedding_config"] = self.embedder.logged_config
         # Logged so the report can show the settings the results were produced with

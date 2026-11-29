@@ -4,8 +4,8 @@ import math
 import numpy as np
 import pytest
 
-from rag import (CHUNK_SEPARATOR, RAGConfig, bm25_scores, chunk_spans, merge_spans, ordinal_ranks, retrieve_context,
-                 rrf_scores, tied_ranks)
+from rag import (CHUNK_SEPARATOR, RAGConfig, bm25_scores, build_index, chunk_spans, merge_spans, needle_ranks,
+                 ordinal_ranks, rank_chunks, retrieve_context, rrf_scores, tied_ranks)
 
 encode = lambda text: [ord(c) for c in text]   # one token per character
 decode = lambda tokens: "".join(map(chr, tokens))
@@ -162,3 +162,57 @@ def test_bm25_never_embeds_and_logs_only_its_rank():
 def test_dense_without_bm25_signal_matches_hybrid():
     text = FILLER + NEEDLE + "\n" + FILLER   # no question word in any chunk
     assert retrieve(text, DENSE)[0] == retrieve(text)[0]
+
+
+def test_rag_config_mode():
+    with pytest.raises(ValueError):
+        RAGConfig(mode="agent")
+    with pytest.raises(ValueError):
+        RAGConfig(max_searches=0)
+    assert "mode" not in RAGConfig().logged() and "max_searches" not in RAGConfig().logged()
+    assert RAGConfig(mode="tool").logged()["max_searches"] == 10
+
+
+def test_rank_chunks_matches_retrieve_context():
+    text = FILLER + NEEDLE + "\n" + FILLER
+
+    async def run():
+        index = await build_index(text, CONFIG, encode, decode, keyword_embed)
+        rankings, _ = await rank_chunks(index, QUESTION, CONFIG, keyword_embed)
+        needle_chunks = [i for i, chunk in enumerate(index.chunks) if NEEDLE in chunk]
+        return needle_ranks(rankings, needle_chunks)
+
+    assert asyncio.run(run()) == retrieve(text)[1]["needle_rank"]
+
+
+def test_index_embeds_chunks_once_and_queries_separately():
+    text = FILLER + NEEDLE + "\n" + FILLER
+    calls = []
+
+    async def recording_embed(texts):
+        calls.append(list(texts))
+        return await keyword_embed(texts)
+
+    async def run():
+        index = await build_index(text, CONFIG, encode, decode, recording_embed)
+        assert calls == [index.chunks]
+        for query in ["first?", "second?"]:
+            await rank_chunks(index, query, CONFIG, recording_embed)
+        assert calls[1:] == [["first?"], ["second?"]]
+
+    asyncio.run(run())
+
+
+def test_unranked_index_embeds_nothing():
+    async def fail(texts):
+        raise AssertionError("embed called")
+
+    async def run():
+        index = await build_index("Short text.", CONFIG, encode, decode, fail)
+        rankings, usage = await rank_chunks(index, QUESTION, CONFIG, fail)
+        return index, rankings, usage
+
+    index, rankings, usage = asyncio.run(run())
+    assert index.ranked is False and index.vectors is None
+    assert usage == {"texts_sent": 0, "cache_hits": 0, "tokens": 0, "cost": 0.0}
+    assert rankings["dense"].tolist() == [1]

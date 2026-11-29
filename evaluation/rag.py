@@ -9,6 +9,7 @@ only used afterwards, to log where it ranked.
 """
 import asyncio
 import math
+import dataclasses
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -34,6 +35,15 @@ class RAGConfig:
     top_k: int = 3
     embedding_model: Optional[str] = "text_embedding_3_small_openrouter"
     method: str = "hybrid"
+    mode: str = "inject"   # "inject" puts the top-k chunks in the prompt; "tool" lets the model call search(query)
+    max_searches: int = 10
+
+    def logged(self) -> dict:
+        """The settings as written to result files; the tool-only ones are left out in `inject` mode."""
+        logged = dataclasses.asdict(self)
+        if self.mode == "inject":
+            del logged["mode"], logged["max_searches"]
+        return logged
 
     @property
     def uses_embeddings(self) -> bool:
@@ -52,6 +62,10 @@ class RAGConfig:
             raise ValueError(f"chunk_overlap must be in [0, chunk_size), got {self.chunk_overlap}")
         if self.top_k < 1:
             raise ValueError(f"top_k must be >= 1, got {self.top_k}")
+        if self.mode not in ("inject", "tool"):
+            raise ValueError(f"mode must be 'inject' or 'tool', got {self.mode!r}")
+        if self.max_searches < 1:
+            raise ValueError(f"max_searches must be >= 1, got {self.max_searches}")
 
 
 def chunk_spans(n_tokens: int, chunk_size: int, chunk_overlap: int) -> list[tuple[int, int]]:
@@ -133,6 +147,79 @@ def _chunk(text: str, config: RAGConfig, encode: Callable, decode: Callable) -> 
     return tokens, spans, [decode(tokens[a:b]) for a, b in spans]
 
 
+def _zero_usage() -> dict:
+    return {"texts_sent": 0, "cache_hits": 0, "tokens": 0, "cost": 0.0}
+
+
+def add_usage(a: dict, b: dict) -> dict:
+    """Sum two embedding usages; the cost is None if either is unknown."""
+    return {
+        "texts_sent": a["texts_sent"] + b["texts_sent"],
+        "cache_hits": a["cache_hits"] + b["cache_hits"],
+        "tokens": a["tokens"] + b["tokens"],
+        "cost": None if a["cost"] is None or b["cost"] is None else a["cost"] + b["cost"],
+    }
+
+
+@dataclass(frozen=True)
+class ChunkIndex:
+    """A haystack cut into chunks, with the chunk embeddings when they are needed to rank."""
+    tokens: list
+    spans: list[tuple[int, int]]
+    chunks: list[str]
+    vectors: Optional[np.ndarray]
+    ranked: bool   # more chunks than top_k; otherwise every chunk is retrieved whatever the scores
+    embedding: dict   # usage of embedding the chunks
+
+
+async def build_index(text: str, config: RAGConfig, encode: Callable, decode: Callable, embed: Optional[Callable],
+                      encode_in_thread: bool = False) -> ChunkIndex:
+    """
+    Chunk `text` and, if the chunks are to be ranked by embeddings, embed them. With `encode_in_thread`,
+    tokenizing and chunking run in a worker thread, so that concurrent requests tokenize in parallel; only pass it
+    for a thread-safe tokenizer that releases the GIL (`APIConnector.encode_in_thread`).
+    """
+    if encode_in_thread:
+        tokens, spans, chunks = await asyncio.to_thread(_chunk, text, config, encode, decode)
+    else:
+        tokens, spans, chunks = _chunk(text, config, encode, decode)
+    ranked = len(chunks) > config.top_k
+    vectors, usage = None, _zero_usage()
+    if config.uses_embeddings and ranked:
+        vectors, usage = await embed(chunks)
+        vectors = np.asarray(vectors, dtype=float)
+    return ChunkIndex(tokens, spans, chunks, vectors, ranked, usage)
+
+
+async def rank_chunks(index: ChunkIndex, query: str, config: RAGConfig,
+                      embed: Optional[Callable]) -> tuple[dict[str, np.ndarray], dict]:
+    """The rank of each chunk for `query` under every available ranking, and the usage of embedding the query."""
+    usage = _zero_usage()
+    if index.ranked:
+        bm25 = bm25_scores(query, index.chunks)
+        dense = None
+        if config.uses_embeddings:
+            query_vectors, usage = await embed([query])
+            dense = _cosine(np.asarray(query_vectors, dtype=float)[0], index.vectors)
+    else:
+        # Every chunk is retrieved whatever the scores: skip the embedding request. Ranks are chunk positions,
+        # all within top_k, so the needle counts as retrieved under every ranking, as it would after scoring.
+        bm25 = np.zeros(len(index.chunks))
+        dense = bm25 if config.uses_embeddings else None
+    rankings = {}
+    if dense is not None:
+        rankings["hybrid"] = ordinal_ranks(rrf_scores(tied_ranks(bm25), tied_ranks(dense)))
+    rankings["bm25"] = ordinal_ranks(bm25)
+    if dense is not None:
+        rankings["dense"] = ordinal_ranks(dense)
+    return rankings, usage
+
+
+def needle_ranks(rankings: dict[str, np.ndarray], needle_chunks: list[int]) -> dict[str, Optional[int]]:
+    """The best rank of the chunks that hold the needle under each ranking; None if no chunk holds it."""
+    return {name: int(min(r[needle_chunks])) if needle_chunks else None for name, r in rankings.items()}
+
+
 async def retrieve_context(text: str, question: str, needle: str, config: RAGConfig,
                            encode: Callable, decode: Callable, embed: Optional[Callable],
                            encode_in_thread: bool = False) -> tuple[str, dict]:
@@ -142,30 +229,9 @@ async def retrieve_context(text: str, question: str, needle: str, config: RAGCon
     tokenizing and chunking run in a worker thread, so that concurrent requests tokenize in parallel; only pass it
     for a thread-safe tokenizer that releases the GIL (`APIConnector.encode_in_thread`).
     """
-    if encode_in_thread:
-        tokens, spans, chunks = await asyncio.to_thread(_chunk, text, config, encode, decode)
-    else:
-        tokens, spans, chunks = _chunk(text, config, encode, decode)
-    ranked = len(chunks) > config.top_k
-    usage = {"texts_sent": 0, "cache_hits": 0, "tokens": 0, "cost": 0.0}
-    if ranked:
-        bm25 = bm25_scores(question, chunks)
-        dense = None
-        if config.uses_embeddings:
-            vectors, usage = await embed([question] + chunks)
-            vectors = np.asarray(vectors, dtype=float)
-            dense = _cosine(vectors[0], vectors[1:])
-    else:
-        # Every chunk is retrieved whatever the scores: skip the embedding request. Ranks are chunk positions,
-        # all within top_k, so the needle counts as retrieved under every ranking, as it would after scoring.
-        bm25 = np.zeros(len(chunks))
-        dense = bm25 if config.uses_embeddings else None
-    rankings = {}
-    if dense is not None:
-        rankings["hybrid"] = ordinal_ranks(rrf_scores(tied_ranks(bm25), tied_ranks(dense)))
-    rankings["bm25"] = ordinal_ranks(bm25)
-    if dense is not None:
-        rankings["dense"] = ordinal_ranks(dense)
+    index = await build_index(text, config, encode, decode, embed, encode_in_thread)
+    tokens, spans, chunks = index.tokens, index.spans, index.chunks
+    rankings, query_usage = await rank_chunks(index, question, config, embed)
 
     retrieved = [int(i) for i in np.argsort(rankings[config.method])[:config.top_k]]
     merged = merge_spans([spans[i] for i in retrieved])
@@ -175,15 +241,15 @@ async def retrieve_context(text: str, question: str, needle: str, config: RAGCon
         context = CHUNK_SEPARATOR.join(decode(tokens[a:b]) for a, b in merged)
 
     needle_chunks = [i for i, chunk in enumerate(chunks) if needle in chunk]
-    needle_rank = {name: int(min(r[needle_chunks])) if needle_chunks else None for name, r in rankings.items()}
+    needle_rank = needle_ranks(rankings, needle_chunks)
     info = {
         "n_chunks": len(chunks),
-        "ranked": ranked,
+        "ranked": index.ranked,
         "retrieved": retrieved,
         "needle_chunks": needle_chunks,
         "needle_rank": needle_rank,
         "needle_retrieved": needle_rank[config.method] is not None and needle_rank[config.method] <= config.top_k,
         "context_tokens": sum(b - a for a, b in merged),
-        "embedding": usage,
+        "embedding": add_usage(index.embedding, query_usage),
     }
     return context, info
