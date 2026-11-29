@@ -13,6 +13,7 @@ from openai import AsyncOpenAI
 from pydantic_ai import Agent, RunContext, Tool, UnexpectedModelBehavior, UsageLimits
 from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings
 from pydantic_ai.providers.openrouter import OpenRouterProvider
+from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.tools import ToolDefinition
 
 from agent_transport import TURN_LOG, CachingTransport
@@ -40,14 +41,18 @@ class SearchSession:
     def budget_left(self) -> int:
         return self.config.max_searches - self.n_searches
 
-    async def search(self, query: str) -> str:
+    async def search(self, query: str, turn: Optional[int] = None) -> str:
+        """`turn` is the 1-based model request whose response made the call, logged with the search."""
         if self.budget_left <= 0:
             self.budget_refusals += 1
             return SEARCH_BUDGET_SPENT
         self.n_searches += 1   # an empty query counts too
+        # Parallel calls run concurrently: take the log slot now, so searches are logged in call order
+        search = {"query": query, "turn": turn}
+        self.searches.append(search)
         if not query.strip():
-            self.searches.append({"query": query, "retrieved": [], "needle_retrieved": False, "embedding": _zero_usage(),
-                                  "needle_rank": {name: None for name in self._ranking_names()}})
+            search.update({"retrieved": [], "needle_retrieved": False, "embedding": _zero_usage(),
+                           "needle_rank": {name: None for name in self._ranking_names()}})
             return EMPTY_QUERY_RESULT
         rankings, usage = await rank_chunks(self.index, query, self.config, self.embed)
         if self.index.ranked:
@@ -55,8 +60,7 @@ class SearchSession:
             retrieved = order[:self.config.top_k]
         else:
             retrieved = list(range(len(self.index.chunks)))
-        self.searches.append({
-            "query": query,
+        search.update({
             "retrieved": retrieved,
             "needle_rank": needle_ranks(rankings, self.needle_chunks),
             "needle_retrieved": any(i in self.needle_chunks for i in retrieved),
@@ -123,7 +127,7 @@ def search_model_settings(model_config: dict) -> OpenRouterModelSettings:
 
 
 async def _search(ctx: RunContext[SearchSession], query: str) -> str:
-    return await ctx.deps.search(query)
+    return await ctx.deps.search(query, turn=ctx.run_step)   # run_step: the model requests made so far
 
 
 async def _hide_when_budget_spent(ctx: RunContext[SearchSession], tool_def: ToolDefinition) -> Optional[ToolDefinition]:
@@ -148,7 +152,9 @@ async def run_search_episode(agent: Agent[SearchSession, str], settings: OpenRou
             run = await agent.run(user_prompt, deps=session, model_settings=settings,
                                   usage_limits=UsageLimits(request_limit=session.config.max_searches + 2))
             response = run.output
-        except UnexpectedModelBehavior as e:   # e.g. an empty answer cut off at max_tokens
+        except ModelAPIError:   # a provider failure, e.g. a 200 with no choices: raise it, as inject mode does
+            raise
+        except UnexpectedModelBehavior as e:   # e.g. an empty answer cut off at max_tokens, tool retries exhausted
             response, error = "", e
     finally:
         TURN_LOG.reset(token)

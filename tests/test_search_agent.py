@@ -4,6 +4,7 @@ import json
 import httpx
 import numpy as np
 import pytest
+from pydantic_ai.exceptions import ModelAPIError
 
 from rag import RAGConfig, build_index
 from request_cache import RequestCache
@@ -216,3 +217,46 @@ def test_non_openrouter_config_is_rejected(tmp_path):
         build_search_model({**MODEL_CONFIG, "api_url": "http://localhost:1/v1"}, RequestCache(str(tmp_path)))
     with pytest.raises(ValueError):
         build_search_model({**MODEL_CONFIG, "openai_thinking_model": True}, RequestCache(str(tmp_path)))
+
+
+def test_empty_choices_raise_out_of_the_episode(scripted_model):
+    # a 200 with no choices is a provider glitch (ModelAPIError), not a wrong answer: inject mode raises on it too
+    model, _ = scripted_model([{**completion("Yuki"), "choices": []}])
+    with pytest.raises(ModelAPIError):
+        run_episode(model)
+
+
+def test_tool_retries_exhausted_score_empty_with_agent_error(scripted_model):
+    bad_call = completion(calls=["x"])   # calls `search` without its `query` argument
+    bad_call["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = json.dumps({"q": "x"})
+    model, _ = scripted_model([bad_call] * 5)
+    result, session = run_episode(model)
+    assert result["response"] == ""
+    assert result["finish_reason"] == "agent_error" and "search" in result["agent_error"]
+    assert session.n_searches == 0
+
+
+def test_parallel_searches_are_logged_in_call_order_with_their_turn():
+    class SlowFirstEmbed(CountingEmbed):
+        async def __call__(self, texts):
+            if texts == ["slow"]:
+                await asyncio.sleep(0.02)   # the first call's embedding finishes after the second's
+            return await super().__call__(texts)
+
+    session, _ = make_session(embed=SlowFirstEmbed())
+
+    async def parallel():
+        return await asyncio.gather(session.search("slow", turn=1), session.search("Helsinki", turn=1))
+
+    asyncio.run(parallel())
+    searches = session.log()["searches"]
+    assert [s["query"] for s in searches] == ["slow", "Helsinki"]
+    assert [s["turn"] for s in searches] == [1, 1]
+    assert session.log()["first_search_needle_retrieved"] is False
+
+
+def test_episode_logs_the_turn_of_each_search(scripted_model):
+    model, _ = scripted_model([completion(calls=["a", "b"]), completion(calls=["Helsinki"]), completion("Yuki")])
+    result, session = run_episode(model)
+    assert result["response"] == "Yuki"
+    assert [(s["query"], s["turn"]) for s in session.log()["searches"]] == [("a", 1), ("b", 1), ("Helsinki", 2)]
