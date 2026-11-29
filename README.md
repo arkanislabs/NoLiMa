@@ -151,7 +151,7 @@ You can find various needle sets (e.g., CoT-style, multiple choice, direct, dist
 Adjust any paths or configurations as needed for your specific environment.
 
 #### RAG baseline
-A run config with a `rag:` block answers from the `top_k` most relevant chunks of the haystack instead of the whole haystack. Without the block, nothing changes. The block has four fields, shown here with their defaults:
+A run config with a `rag:` block answers from the `top_k` most relevant chunks of the haystack instead of the whole haystack. Without the block, nothing changes. The block has these fields, shown here with their defaults:
 
 ```yaml
 rag:
@@ -159,10 +159,13 @@ rag:
   chunk_overlap: 200      # tokens shared by neighbouring chunks
   top_k: 3                # chunks put in the prompt
   embedding_model: text_embedding_3_small_openrouter   # a config name in model_configs_dir
+  method: hybrid          # hybrid, bm25 or dense
+  mode: inject            # inject, or tool (the model searches the haystack)
+  max_searches: 10        # searches per question, used only in tool mode
 ```
 
 - Chunk sizes are counted in the generator model's tokens, the same unit as `context_length`.
-- Retrieval is hybrid: Reciprocal Rank Fusion (k = 60) of BM25 (vanilla Okapi, `k1 = 1.2`, `b = 0.75`, the non-negative Lucene IDF) and dense similarity with `text-embedding-3-small` through OpenRouter, pinned to the OpenAI provider. The method is fixed in `evaluation/rag.py`, not configurable. The retrieved chunks are joined in document order and put into the unchanged prompt template.
+- Retrieval is hybrid: Reciprocal Rank Fusion (k = 60) of BM25 (vanilla Okapi, `k1 = 1.2`, `b = 0.75`, the non-negative Lucene IDF) and dense similarity with `text-embedding-3-small` through OpenRouter, pinned to the OpenAI provider. The method is set with `method` (`hybrid` by default, also `bm25` or `dense`). The retrieved chunks are joined in document order and put into the unchanged prompt template.
 - Embeddings are cached in SQLite at `evaluation/results/embedding_cache/<model slug>.sqlite`, one file per embedding model. The key is the SHA-256 of the model, endpoint, provider pin and text. Delete a model's `.sqlite` file to embed again. Set `embedding_cache_dir` in the run config to use another folder.
 - OpenRouter reports the cost of embedding requests, so the end of a run prints the embedding tokens sent and their cost, apart from the generator's cost.
 - Lengths up to `chunk_size + (top_k - 1) * (chunk_size - chunk_overlap)` (2,600 tokens with the defaults, so 250 to 2K) fit in `top_k` chunks. Their prompt equals the full-context prompt, so the generations come from the request cache. Nothing is embedded either: when a request has no more chunks than `top_k`, every chunk is retrieved whatever the scores, so the embedding request is skipped (`rag.ranked` is false in the request log).
@@ -170,7 +173,7 @@ rag:
 
 Configs for DeepSeek V4.1 Flash are in `evaluation/run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_c1000_k3_*.yaml`, and `smoke_test_rag_*` are small checks.
 
-`mode: tool` (default `inject`, which is everything above) lets the model search the haystack itself. The model gets one tool, `search(query)`, and runs in a Pydantic AI loop until it answers with text. Each search returns the `top_k` best chunks for the query, best first, each headed `[passage <chunk id>]`. It uses the same chunks and the same `method` as inject mode. The model can search at most `max_searches` times (default 10). After that the tool is hidden and the model has to answer. The prompt is a search version of the NoLiMa prompt, since the book snippet is not in it. It is recorded as `task_template` in the result file. Tool mode needs an OpenRouter model config without `openai_thinking_model`. Every turn is a chat request, so the request cache works per turn, and a re-run sends nothing. A placement counts as "from the request cache" only when all its turns are. The result file keeps a log of the turns (tokens, cost and provider of each) and the searches under `rag.searches`. The report adds a Search tool table: searches per request, how often all `max_searches` were used, how often a search returned the needle chunk, and the score. Tool runs have their own results directory, so the report lists them next to full context and inject RAG. Configs are `nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_c1000_k3_*.yaml` and `smoke_test_rag_tool_*`. A full run costs about $11 per context length at 3 searches per episode, and up to about $90 if every episode uses all 10.
+`mode: tool` (default `inject`, which is everything above) lets the model search the haystack itself. The model gets one tool, `search(query)`, and runs in a Pydantic AI loop until it answers with text. Each search returns the `top_k` best chunks for the query, best first, each headed `[passage <chunk id>]`. It uses the same chunks and the same `method` (`hybrid` by default, also `bm25` or `dense`) as inject mode. The model can search at most `max_searches` times (default 10). After that the tool is hidden and the model has to answer. The prompt is a search version of the NoLiMa prompt, since the book snippet is not in it. It is recorded as `task_template` in the result file. Tool mode needs an OpenRouter model config without `openai_thinking_model`. Every turn is a chat request, so the request cache works per turn, and a re-run sends nothing. A placement counts as "from the request cache" only when all its turns are. The result file keeps a log of the turns (tokens, cost and provider of each) and the searches under `rag.searches`. The report adds a Search tool table: searches per request, how often all `max_searches` were used, how often a search returned the needle chunk, and the score. Tool runs have their own results directory, so the report lists them next to full context and inject RAG. Configs are `nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_c1000_k3_*.yaml` and `smoke_test_rag_tool_*`. On the 32K smoke test an episode cost about $0.0011, which is about $8 per context length (7,540 episodes) at 32K. Shorter lengths cost less. If every episode used all 10 searches, it would be several times more.
 
 ---
 
