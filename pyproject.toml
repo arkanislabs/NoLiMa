@@ -3,12 +3,12 @@ name = "nolima"
 version = "0.1.0"
 description = "NoLiMa: Long-Context Evaluation Beyond Literal Matching"
 readme = "README.md"
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.11,<3.13"
 # Core: everything needed to run evaluations against API providers
 # (OpenAI, Azure OpenAI, Gemini/Vertex AI, AWS Bedrock) and against a vllm server.
 dependencies = [
-    "openai==1.53.0",
-    "tiktoken==0.7.0",
+    "openai>=3.50,<4",
+    "tiktoken>=0.12",
     "transformers==4.46.1",
     "google-genai==0.3.0",
     "google-cloud-aiplatform[tokenization]==1.74.0",
@@ -21,6 +21,7 @@ dependencies = [
     "tqdm",
     "python-dotenv>=1.2.4",
     "scikit-learn>=1.7.2",
+    "pydantic-ai-slim[openai]>=2.76",
 ]
 
 [dependency-groups]
