@@ -21,7 +21,9 @@ from request_cache import RequestCache, DEFAULT_REQUEST_CACHE_DIR, cost_summary,
 from jsonargparse import ArgumentParser, ActionConfigFile
 from data.book_haystack import BookHaystack
 from embeddings import DEFAULT_EMBEDDING_CACHE_DIR, Embedder, load_embedder
-from rag import RAGConfig, RETRIEVERS, retrieve_context
+from rag import RAGConfig, RETRIEVERS, build_index, retrieve_context
+from search_agent import (SEARCH_TASK_TEMPLATE, OpenRouterModel, SearchSession, build_search_agent, build_search_model,
+                          run_search_episode, search_model_settings)
 
 
 def result_file_name(model_name: str, test_name: str, haystack_path: str, context_length: int) -> str:
@@ -84,7 +86,8 @@ class NoLiMa_Tester:
         haystack: Optional[BookHaystack] = None,
         rag: Optional[RAGConfig] = None,
         embedding_cache_dir: str = DEFAULT_EMBEDDING_CACHE_DIR,
-        embedder: Optional[Embedder] = None
+        embedder: Optional[Embedder] = None,
+        search_model: Optional[OpenRouterModel] = None
     ) -> None:
         """
         `api_connector` and `haystack`, when given, are reused instead of built: loading a tokenizer takes
@@ -96,6 +99,9 @@ class NoLiMa_Tester:
         picks instead of the whole haystack; embeddings are cached in `embedding_cache_dir`. `embedder`, when given,
         is reused instead of loaded, like `api_connector`; it must come from `rag.embedding_model`. A `bm25` run
         loads no embedder.
+        With `rag.mode == "tool"`, the model searches the haystack with a `search` tool instead (OpenRouter model
+        configs only, else ValueError). `search_model`, when given, is reused instead of built, like `api_connector`;
+        it must come from the same model config and connector cache.
         """
         self.model_name = model_name
         self.model_config_path = os.path.join(model_configs_dir, model_name + ".json")
@@ -165,6 +171,13 @@ class NoLiMa_Tester:
         self.distractor = distractor
         
         self.rag = rag
+        if rag is not None and rag.mode == "tool":
+            # Built before the embedder: a model config that cannot run tool mode fails before anything is loaded
+            self.search_model = search_model or build_search_model(self.model_config, self.api_connector.cache)
+            # The same system prompt as build_messages sends in inject mode
+            default_prompt = self.api_connector.SYSTEM_PROMPT
+            self._search_agent = build_search_agent(self.search_model, default_prompt or system_prompt, rag)
+            self._search_settings = search_model_settings(self.model_config)
         self.embedder = None
         if rag is not None and rag.uses_embeddings:
             # Reused like `api_connector`: one embedding client (and its connection pool) for the whole run
@@ -208,12 +221,25 @@ class NoLiMa_Tester:
         )
         return {**response, "rag": info}
 
+    async def _generate_with_search(self, text: str, question: str, needle: str) -> dict:
+        embed = self.embedder.embed if self.embedder is not None else None
+        index = await build_index(text, self.rag, self.api_connector.encode, self.api_connector.decode, embed,
+                                  encode_in_thread=self.api_connector.encode_in_thread)
+        session = SearchSession(index, needle, self.rag, embed)
+        user_prompt = SEARCH_TASK_TEMPLATE.format(max_searches=self.rag.max_searches, question=question)
+        episode = await run_search_episode(self._search_agent, self._search_settings, session, user_prompt)
+        info = session.log()
+        if self._on_retrieval is not None:
+            self._on_retrieval(info)
+        return {**episode, "rag": info}
+
     def evaluate(self, progress: Optional[tqdm] = None, on_retrieval: Optional[Callable[[dict], None]] = None) -> list:
         """
         Runs the test, (over)writes its result file and returns the per-request results. Requests
         already in the request cache are not sent again, so re-running a test only pays for what is missing.
         `progress`, when given, is advanced by one as each request finishes and receives this test's messages.
-        `on_retrieval`, when given, is called with each request's retrieval log (RAG only) as soon as its retrieval is done.
+        `on_retrieval`, when given, is called with each request's retrieval log (RAG only) as soon as its retrieval is done
+        (in tool mode, when its episode is done).
         """
         self._on_retrieval = on_retrieval
         write = progress.write if progress is not None else print
@@ -228,7 +254,7 @@ class NoLiMa_Tester:
             "gold_answers": self.gold_answers,
             "system_prompt": self.api_connector.SYSTEM_PROMPT if self.use_default_system_prompt else self.system_prompt,
             "use_default_system_prompt": self.use_default_system_prompt,
-            "task_template": self.task_template,
+            "task_template": SEARCH_TASK_TEMPLATE if self.rag is not None and self.rag.mode == "tool" else self.task_template,
             "haystack_path": self.haystack_path,
             "haystack_hash": self.haystack.get_hash(),
             "context_length": self.context_length,
@@ -294,6 +320,8 @@ class NoLiMa_Tester:
                     temperature=self.model_config["temperature"],
                     top_p=self.model_config["top_p"]
                 ))
+            elif self.rag.mode == "tool":
+                async_tasks.append(self._generate_with_search(placement_output["text"], retrieval_question, needle))
             else:
                 async_tasks.append(self._generate_with_rag(placement_output["text"], retrieval_question, needle))
 

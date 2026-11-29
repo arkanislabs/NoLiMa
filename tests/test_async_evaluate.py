@@ -1,5 +1,8 @@
 import asyncio
 import json
+import re
+
+import httpx
 
 import numpy as np
 import pytest
@@ -11,6 +14,9 @@ from async_evaluate import NoLiMa_Tester, result_file_name
 from conftest import CharTokenizer
 from data.book_haystack import BookHaystack
 from rag import RETRIEVERS, RAGConfig
+from request_cache import RequestCache
+from search_agent import SEARCH_TASK_TEMPLATE, build_search_model
+from test_search_agent import completion
 
 MODEL_CONFIG = {
     "model": "test/model",
@@ -279,3 +285,78 @@ def test_a_dense_run_records_its_method(make_tester, sent, fake_embedder, tmp_pa
     saved = json.loads(result_file.read_text())["rag"]
     assert saved["method"] == "dense" and saved["retriever"] == {"similarity": "cosine"}
     assert saved["embedding_config"] == {"model": "fake/embedding"}
+
+
+OPENROUTER_CONFIG = {**MODEL_CONFIG, "api_url": "https://openrouter.ai/api/v1"}
+SEARCH_RAG = RAGConfig(mode="tool", chunk_size=200, chunk_overlap=60, top_k=2)
+
+
+@pytest.fixture
+def search_model(tmp_path):
+    """An OpenRouter model config for the tester, and a search model over a MockTransport that records request bodies.
+    The script searches once, then answers with the passage ids the search returned."""
+    (tmp_path / "model_configs" / "fake.json").write_text(json.dumps(OPENROUTER_CONFIG))
+    bodies = []
+
+    async def handler(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        await asyncio.sleep(0.01)   # like network latency: the other placements send their first turn meanwhile
+        tool_messages = [m for m in body["messages"] if m["role"] == "tool"]
+        if not tool_messages:
+            return httpx.Response(200, json=completion(calls=["Kiasma"]))
+        ids = re.findall(r"\[passage (\d+)\]", tool_messages[-1]["content"])
+        return httpx.Response(200, json=completion(f"Yuki, from passages {' '.join(ids)}"))
+
+    model = build_search_model(OPENROUTER_CONFIG, RequestCache(str(tmp_path / "cache")),
+                               inner_transport=httpx.MockTransport(handler))
+    return model, bodies
+
+
+def test_search_mode_result_file(make_tester, fake_embedder, search_model, tmp_path):
+    model, bodies = search_model
+    results = make_tester(str(tmp_path / "run"), rag=SEARCH_RAG, search_model=model).evaluate()
+    assert len(results) == 3
+    assert all(r["rag"]["mode"] == "tool" and r["rag"]["n_searches"] == 1 and len(r["turns"]) == r["n_turns"] == 2
+               for r in results)
+    assert [r["metric"] for r in results] == [int(r["selected_character"] in r["response"]) for r in results]
+    (result_file,) = (tmp_path / "run").iterdir()
+    saved = json.loads(result_file.read_text())
+    assert saved["task_template"] == SEARCH_TASK_TEMPLATE
+    assert saved["rag"] == {"chunk_size": 200, "chunk_overlap": 60, "top_k": 2,
+                            "embedding_model": "text_embedding_3_small_openrouter", "method": "hybrid",
+                            "mode": "tool", "max_searches": 10,
+                            "retriever": {"lexical": "bm25", "bm25_k1": 1.2, "bm25_b": 0.75, "rrf_k": 60},
+                            "embedding_config": {"model": "fake/embedding"}}
+    assert not any("Line 150 of the book" in json.dumps(body) for body in bodies)
+    first = bodies[0]["messages"]
+    assert [m["role"] for m in first] == ["system", "user"]
+    assert first[1]["content"] == SEARCH_TASK_TEMPLATE.format(max_searches=10, question="Which character has been to Helsinki?")
+
+
+def test_search_episodes_share_the_first_turn_and_keep_their_own_logs(make_tester, fake_embedder, search_model, tmp_path):
+    model, bodies = search_model
+    rag = RAGConfig(mode="tool", chunk_size=100, chunk_overlap=60, top_k=1)
+    results = make_tester(str(tmp_path / "run"), rag=rag, search_model=model).evaluate()
+    first_turns = [body for body in bodies if not any(m["role"] == "tool" for m in body["messages"])]
+    assert len(first_turns) == 1 and len(bodies) == 4
+    assert [r["turns"][0]["request_cache_hit"] for r in results].count(False) == 1
+    assert all(len(r["turns"]) == r["n_turns"] == 2 for r in results)
+    retrieved = [r["rag"]["searches"][0]["retrieved"] for r in results]
+    assert len({tuple(ids) for ids in retrieved}) == 3   # each depth finds the needle in another chunk
+    assert [r["response"] for r in results] == [f"Yuki, from passages {' '.join(map(str, ids))}" for ids in retrieved]
+    assert len({r["turns"][1]["request_hash"] for r in results}) == 3
+
+
+def test_inject_result_files_are_unchanged(make_tester, sent, fake_embedder, tmp_path):
+    make_tester(str(tmp_path / "run"), rag=SMALL_RAG).evaluate()
+    (result_file,) = (tmp_path / "run").iterdir()
+    saved = json.loads(result_file.read_text())
+    assert set(saved["rag"]) == {"chunk_size", "chunk_overlap", "top_k", "embedding_model", "method", "retriever",
+                                 "embedding_config"}
+    assert saved["task_template"] == "{haystack}\n\nQuestion: {question}"
+
+
+def test_search_mode_rejects_non_openrouter_models(make_tester, fake_embedder, tmp_path):
+    with pytest.raises(ValueError, match="OpenRouter"):
+        make_tester(str(tmp_path / "run"), rag=SEARCH_RAG)

@@ -136,9 +136,16 @@ if __name__ == "__main__":
     selected_haystacks = [h for h in haystacks if args.haystack_files is None or h in args.haystack_files]
     n_runs = len(selected_haystacks) * len(tests)
     label = f"{args.progress_label} CL{args.context_length}".strip()
+    if args.rag is None:
+        rag_line = ""
+    elif args.rag.mode == "tool":
+        rag_line = (f" (RAG tool, {args.rag.method}: up to {args.rag.max_searches} searches of top {args.rag.top_k} of "
+                    f"{args.rag.chunk_size}-token chunks, overlap {args.rag.chunk_overlap})")
+    else:
+        rag_line = f" (RAG {args.rag.method}: top {args.rag.top_k} of {args.rag.chunk_size}-token chunks, overlap {args.rag.chunk_overlap})"
     print(f"{label}: {args.model_name}, {len(selected_haystacks)} haystacks x {len(tests)} tests x "
           f"{args.document_depth_percent_intervals} depths = {n_runs * args.document_depth_percent_intervals} requests"
-          + (f" (RAG {args.rag.method}: top {args.rag.top_k} of {args.rag.chunk_size}-token chunks, overlap {args.rag.chunk_overlap})" if args.rag else ""))
+          + rag_line)
     progress = tqdm(total=n_runs * args.document_depth_percent_intervals, desc=label, unit="req", dynamic_ncols=True)
     embeddings = EmbeddingTally() if args.rag and args.rag.uses_embeddings else None
     run_no = 0
@@ -148,6 +155,7 @@ if __name__ == "__main__":
     # for every test took most of the time of a run whose requests were all cached
     api_connector = None
     embedder = None
+    search_model = None
     for haystack_no, haystack in enumerate(haystacks):
         # Filter inside the loop so haystack_no, and therefore the seed, matches a full run
         if haystack not in selected_haystacks:
@@ -189,10 +197,12 @@ if __name__ == "__main__":
                 haystack=book,
                 rag=args.rag,
                 embedding_cache_dir=args.embedding_cache_dir,
-                embedder=embedder
+                embedder=embedder,
+                search_model=search_model
             )
             api_connector = tester.api_connector
             embedder = getattr(tester, "embedder", None)
+            search_model = getattr(tester, "search_model", None)
 
             results = tester.evaluate(progress=progress,
                                       on_retrieval=embeddings.add if embeddings is not None else None)
