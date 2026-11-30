@@ -30,7 +30,7 @@ class RunTally:
 
     def __init__(self, tool_mode: bool = False):
         self.tool_mode = tool_mode
-        self.done = self.cached = self.searches = self.found = 0
+        self.done = self.cached = self.whole_text = self.searches = self.found = 0
         self.spent = 0.0
 
     def add(self, result: dict) -> None:
@@ -40,14 +40,19 @@ class RunTally:
         cost = current_cost(result)
         if cost is not None:
             self.spent += cost
-        if self.tool_mode:
+        if self.tool_mode and result["rag"].get("fallback") == "whole_text":
+            self.whole_text += 1   # the haystack fit in top_k chunks: answered from the whole text, without the tool
+        elif self.tool_mode:
             self.searches += result["rag"]["n_searches"]
             self.found += bool(result["rag"]["needle_retrieved"])
 
     def postfix(self) -> str:
         text = f"spent ${self.spent:.4f} | cached {self.cached}/{self.done}"
-        if self.tool_mode and self.done:
-            text += f" | searches {self.searches / self.done:.1f}/ep, needle found {100 * self.found / self.done:.0f}%"
+        episodes = self.done - self.whole_text
+        if self.tool_mode and episodes:
+            text += f" | searches {self.searches / episodes:.1f}/ep, needle found {100 * self.found / episodes:.0f}%"
+        if self.whole_text:
+            text += f" | whole text {self.whole_text}"
         return text
 
 

@@ -164,11 +164,34 @@ def test_report_shows_search_tool_table():
     report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
     assert ("- **RAG:** `method` = `hybrid`, `mode` = `tool`, `max_searches` = 10, `chunk_size` = 1000, `chunk_overlap` = 200, "
             "`top_k` = 3, `embedding_model` = `e`, ") in report
-    assert ("| Context length | Requests | Chunks / request | Searches / request | Hit search cap | Needle found (any search) "
+    assert ("| Context length | Requests | Whole text | Chunks / request | Searches / request | Hit search cap | Needle found (any search) "
             "| Needle in first search | Score when found | Score when not found | Embedding tokens | Embedding cost |") in report
-    assert "| 1K | 2 | 10.0 | 1.0 | 0.0 | 50.0 | 0.0 | 100.0 | 0.0 | 22,000 | $0.0004 |" in report
+    assert "| 1K | 2 | 0.0 | 10.0 | 1.0 | 0.0 | 50.0 | 0.0 | 100.0 | 0.0 | 22,000 | $0.0004 |" in report
     assert "### Retrieval" not in report
     assert "needle was not found whole in any chunk" not in report
+
+
+def test_whole_text_requests_are_left_out_of_the_search_columns():
+    data = search_data()
+    whole = data["results"][1]
+    whole["metric"] = 1
+    whole["rag"] = {"n_chunks": 1, "ranked": False, "retrieved": [0], "needle_chunks": [0], "needle_rank": {"hybrid": 1},
+                    "needle_retrieved": True, "context_tokens": 250, "embedding": {"texts_sent": 0, "cache_hits": 0, "tokens": 0, "cost": 0.0},
+                    "mode": "tool", "fallback": "whole_text", "searches": [], "n_searches": 0, "budget_refusals": 0,
+                    "first_search_needle_retrieved": None}
+    loaded = [("x.json", data)]
+    report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
+    assert "| 1K | 2 | 50.0 | 5.5 | 2.0 | 0.0 | 100.0 | 0.0 | 100.0 | -- | 12,000 | $0.0002 |" in report
+
+
+def test_all_whole_text_requests_show_no_search_stats():
+    data = search_data()
+    for r in data["results"]:
+        r["rag"] = {"n_chunks": 1, "ranked": False, "needle_retrieved": True, "mode": "tool", "fallback": "whole_text",
+                    "searches": [], "n_searches": 0, "embedding": {"tokens": 0, "cost": 0.0}}
+    loaded = [("x.json", data)]
+    report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
+    assert "| 1K | 2 | 100.0 | 1.0 | -- | -- | -- | -- | -- | -- | 0 |" in report
 
 
 def test_summarized_result_counts_searches():

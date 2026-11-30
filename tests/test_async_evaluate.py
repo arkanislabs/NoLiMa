@@ -289,7 +289,8 @@ def test_a_dense_run_records_its_method(make_tester, sent, fake_embedder, tmp_pa
 
 
 OPENROUTER_CONFIG = {**MODEL_CONFIG, "api_url": "https://openrouter.ai/api/v1"}
-SEARCH_RAG = RAGConfig(mode="tool", chunk_size=200, chunk_overlap=60, top_k=2)
+# 100-token chunks of the 200-token haystack: more chunks than top_k, so the model searches (fewer would give it the whole text)
+SEARCH_RAG = RAGConfig(mode="tool", chunk_size=100, chunk_overlap=60, top_k=2)
 
 
 @pytest.fixture
@@ -324,7 +325,7 @@ def test_search_mode_result_file(make_tester, fake_embedder, search_model, tmp_p
     (result_file,) = (tmp_path / "run").iterdir()
     saved = json.loads(result_file.read_text())
     assert saved["task_template"] == SEARCH_TASK_TEMPLATE
-    assert saved["rag"] == {"chunk_size": 200, "chunk_overlap": 60, "top_k": 2,
+    assert saved["rag"] == {"chunk_size": 100, "chunk_overlap": 60, "top_k": 2,
                             "embedding_model": "text_embedding_3_small_openrouter", "method": "hybrid",
                             "mode": "tool", "max_searches": 10,
                             "retriever": {"lexical": "bm25", "bm25_k1": 1.2, "bm25_b": 0.75, "rrf_k": 60},
@@ -347,6 +348,18 @@ def test_search_episodes_share_the_first_turn_and_keep_their_own_logs(make_teste
     assert len({tuple(ids) for ids in retrieved}) == 3   # each depth finds the needle in another chunk
     assert [r["response"] for r in results] == [f"Yuki, from passages {' '.join(map(str, ids))}" for ids in retrieved]
     assert len({r["turns"][1]["request_hash"] for r in results}) == 3
+
+
+def test_search_mode_gives_a_haystack_that_fits_in_top_k_the_whole_text_like_inject(
+        make_tester, sent, fake_embedder, search_model, tmp_path):
+    model, bodies = search_model
+    make_tester(str(tmp_path / "full")).evaluate()
+    rag = RAGConfig(mode="tool", top_k=3)   # 1000-token chunks: the 200-token haystack is one chunk
+    results = make_tester(str(tmp_path / "tool"), rag=rag, search_model=model).evaluate()
+    assert bodies == []   # the search tool was never used
+    assert len(sent) == 3 and all(r["request_cache_hit"] for r in results)   # the full-context requests, from the cache
+    assert all(r["rag"]["fallback"] == "whole_text" and r["rag"]["mode"] == "tool" and r["rag"]["n_searches"] == 0
+               and r["rag"]["ranked"] is False for r in results)
 
 
 def test_inject_result_files_are_unchanged(make_tester, sent, fake_embedder, tmp_path):

@@ -159,7 +159,7 @@ def summarize_runs(loaded: list) -> dict:
         rag_stats = defaultdict(lambda: {"n": 0, "chunks": 0, "context_tokens": 0, **{name + suffix: 0 for name in RANKINGS for suffix in ("", "_n")},
                                          "found": 0, "retrieved_correct": 0, "missed_correct": 0, "no_needle": 0,
                                          "embedding_tokens": 0, "embedding_costs": []})
-        search_stats = defaultdict(lambda: {"n": 0, "chunks": 0, "searches": 0, "hit_cap": 0, "found_any": 0, "found_first": 0,
+        search_stats = defaultdict(lambda: {"n": 0, "whole_text": 0, "chunks": 0, "searches": 0, "hit_cap": 0, "found_any": 0, "found_first": 0,
                                             "found_correct": 0, "missed_correct": 0, "turns": 0,
                                             "embedding_tokens": 0, "embedding_costs": []})
         rag_settings = {}
@@ -190,6 +190,9 @@ def summarize_runs(loaded: list) -> dict:
                     r, ss = res["rag"], search_stats[length]
                     ss["n"] += 1
                     ss["chunks"] += r["n_chunks"]
+                    if r.get("fallback") == "whole_text":   # answered from the whole text, without the tool
+                        ss["whole_text"] += 1
+                        continue
                     ss["searches"] += r["n_searches"]
                     ss["hit_cap"] += r["n_searches"] == rag["max_searches"]
                     ss["found_any"] += bool(r["needle_retrieved"])
@@ -468,16 +471,20 @@ def build_report(summaries: dict, models: dict, results_dirs: list) -> str:
                       "Hit search cap is the share (%) of requests that used all `max_searches`. "
                       "Needle found is the share (%) of requests where any search returned a needle chunk, and in first search where the first one did; "
                       "a request that answered without searching counts as not found. "
+                      "Whole text counts the requests whose haystack fit in `top_k` chunks: like inject RAG, they got the whole text in the "
+                      "test's own prompt, without the tool, so they equal full context; the search columns cover only the other requests. "
                       "Score is accuracy (%) on the requests where the needle was found and on those where it was not. "
                       "Embedding tokens and cost are what each result file recorded when it was written: texts served from the embedding cache count 0.", ""]
-            header = ["Context length", "Requests", "Chunks / request", "Searches / request", "Hit search cap", "Needle found (any search)",
+            header = ["Context length", "Requests", "Whole text", "Chunks / request", "Searches / request", "Hit search cap", "Needle found (any search)",
                       "Needle in first search", "Score when found", "Score when not found", "Embedding tokens", "Embedding cost"]
             rows = []
             for length, ss in s["search_stats"].items():
-                n, missed = ss["n"], ss["n"] - ss["found_any"]
+                n = ss["n"] - ss["whole_text"]   # requests that had the tool
+                missed = n - ss["found_any"]
                 rows.append([
-                    format_length(length), n, f"{ss['chunks'] / n:.1f}", f"{ss['searches'] / n:.1f}", pct(ss["hit_cap"] / n),
-                    pct(ss["found_any"] / n), pct(ss["found_first"] / n),
+                    format_length(length), ss["n"], pct(ss["whole_text"] / ss["n"]), f"{ss['chunks'] / ss['n']:.1f}",
+                    f"{ss['searches'] / n:.1f}" if n else "--", pct(ss["hit_cap"] / n) if n else "--",
+                    pct(ss["found_any"] / n) if n else "--", pct(ss["found_first"] / n) if n else "--",
                     pct(ss["found_correct"] / ss["found_any"]) if ss["found_any"] else "--",
                     pct(ss["missed_correct"] / missed) if missed else "--",
                     f"{ss['embedding_tokens']:,}", format_cost(sum_or_none(ss["embedding_costs"])),

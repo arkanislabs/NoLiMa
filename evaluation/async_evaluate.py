@@ -68,6 +68,11 @@ def changed_settings(existing_path: str, outputs: dict) -> list:
     return sorted(key for key in keys if existing.get(key) != new.get(key))
 
 
+# The tool-mode fields of a request answered without the tool (the haystack fit in top_k chunks)
+WHOLE_TEXT_FALLBACK = {"mode": "tool", "fallback": "whole_text", "searches": [], "n_searches": 0, "budget_refusals": 0,
+                       "first_search_needle_retrieved": None}
+
+
 class NoLiMa_Tester:
     def __init__(
         self,
@@ -238,6 +243,11 @@ class NoLiMa_Tester:
         embed = self.embedder.embed if self.embedder is not None else None
         index = await build_index(text, self.rag, self.api_connector.encode, self.api_connector.decode, embed,
                                   encode_in_thread=self.api_connector.encode_in_thread)
+        if not index.ranked:
+            # The haystack fits in top_k chunks, so a search could only return all of it. Like inject mode, give the
+            # model the whole text in the test's own prompt: the request equals full context, and comes from its cache.
+            response = await self._generate_with_rag(text, question, needle)
+            return {**response, "rag": {**response["rag"], **WHOLE_TEXT_FALLBACK}}
         user_prompt = SEARCH_TASK_TEMPLATE.format(max_searches=self.rag.max_searches, question=question)
         async for attempt in AsyncRetrying(reraise=True, wait=SEARCH_RETRY_WAIT, stop=SEARCH_RETRY_STOP,
                                            retry=retry_if_exception(_is_rate_limited)):

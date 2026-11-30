@@ -37,3 +37,12 @@ def test_run_tally_in_tool_mode_shows_searches_and_needle_found():
     tally.add({"turns": turns, "request_cache_hit": False, "rag": {"n_searches": 3, "needle_retrieved": True}})
     tally.add({"turns": turns[1:], "request_cache_hit": True, "rag": {"n_searches": 0, "needle_retrieved": False}})
     assert tally.postfix() == "spent $0.0010 | cached 1/2 | searches 1.5/ep, needle found 50%"
+
+
+def test_run_tally_counts_whole_text_requests_apart_from_episodes():
+    tally = RunTally(tool_mode=True)
+    tally.add({"cost": 0.001, "request_cache_hit": True, "rag": {"fallback": "whole_text", "n_searches": 0, "needle_retrieved": True}})
+    assert tally.postfix() == "spent $0.0000 | cached 1/1 | whole text 1"
+    tally.add({"turns": [{"cost": 0.002, "request_cache_hit": False}], "request_cache_hit": False,
+               "rag": {"n_searches": 2, "needle_retrieved": False}})
+    assert tally.postfix() == "spent $0.0020 | cached 1/2 | searches 2.0/ep, needle found 0% | whole text 1"
