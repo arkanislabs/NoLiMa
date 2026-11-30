@@ -30,5 +30,10 @@ stage=0
 for config in "$@"; do
     stage=$((stage + 1))
     # 8 tests at once: each test waits for its slowest episode, so one at a time leaves the API mostly idle
-    python -u run_tests.py --config "$config" --concurrent_tests 8 --progress_label "[$stage/$#]"
+    # Stop at the first failed stage (e.g. the API key ran out of funds): later stages would fail the same way
+    python -u run_tests.py --config "$config" --concurrent_tests 8 --progress_label "[$stage/$#]" || {
+        status=$?
+        echo "Stage $stage/$# failed (exit $status): $config. Stopping; re-running resumes from the request cache." >&2
+        exit "$status"
+    }
 done
