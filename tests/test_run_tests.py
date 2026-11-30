@@ -1,4 +1,4 @@
-from run_tests import EmbeddingTally
+from run_tests import EmbeddingTally, RunTally
 
 
 def log(tokens, hits, cost, sent=1, ranked=True):
@@ -22,3 +22,18 @@ def test_embedding_tally_sums_tokens_cost_and_cache_hits():
                                "1 requests not embedded (every chunk retrieved)")
     tally.add(log(10, 0, None))
     assert "+ unreported" in tally.postfix()
+
+
+def test_run_tally_counts_spend_and_cache_hits_as_results_arrive():
+    tally = RunTally()
+    tally.add({"cost": 0.002, "request_cache_hit": False})
+    tally.add({"cost": 0.002, "request_cache_hit": True})
+    assert tally.postfix() == "spent $0.0020 | cached 1/2"
+
+
+def test_run_tally_in_tool_mode_shows_searches_and_needle_found():
+    tally = RunTally(tool_mode=True)
+    turns = [{"cost": 0.001, "request_cache_hit": False}, {"cost": 0.001, "request_cache_hit": True}]
+    tally.add({"turns": turns, "request_cache_hit": False, "rag": {"n_searches": 3, "needle_retrieved": True}})
+    tally.add({"turns": turns[1:], "request_cache_hit": True, "rag": {"n_searches": 0, "needle_retrieved": False}})
+    assert tally.postfix() == "spent $0.0010 | cached 1/2 | searches 1.5/ep, needle found 50%"

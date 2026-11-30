@@ -249,13 +249,15 @@ class NoLiMa_Tester:
             self._on_retrieval(info)
         return {**episode, "rag": info}
 
-    def evaluate(self, progress: Optional[tqdm] = None, on_retrieval: Optional[Callable[[dict], None]] = None) -> list:
+    def evaluate(self, progress: Optional[tqdm] = None, on_retrieval: Optional[Callable[[dict], None]] = None,
+                 on_result: Optional[Callable[[dict], None]] = None) -> list:
         """
         Runs the test, (over)writes its result file and returns the per-request results. Requests
         already in the request cache are not sent again, so re-running a test only pays for what is missing.
         `progress`, when given, is advanced by one as each request finishes and receives this test's messages.
         `on_retrieval`, when given, is called with each request's retrieval log (RAG only) as soon as its retrieval is done
         (in tool mode, when its episode is done).
+        `on_result`, when given, is called with each request's result as soon as it finishes, before `progress` advances.
         """
         self._on_retrieval = on_retrieval
         write = progress.write if progress is not None else print
@@ -352,7 +354,10 @@ class NoLiMa_Tester:
 
         async def tick(task):
             try:
-                return await task
+                result = await task
+                if on_result is not None:
+                    on_result(result)
+                return result
             finally:
                 if progress is not None:
                     progress.update(1)

@@ -6,6 +6,9 @@
 # it.
 
 import os
+
+# transformers warns at import that no deep-learning framework is installed; only its tokenizers are used
+os.environ.setdefault("TRANSFORMERS_NO_ADVISORY_WARNINGS", "1")
 import json
 from typing import List, Optional, Union
 from tqdm import tqdm
@@ -21,6 +24,32 @@ from request_cache import DEFAULT_REQUEST_CACHE_DIR, cost_summary, current_cost
 from data.book_haystack import BookHaystack
 
 DEFAULT_TASK_TEMPLATE = "You will answer a question based on the following book snippet:\n\n{haystack}\n\nUse the information provided in the book snippet to answer the question. Your answer should be short and based on either explicitly stated facts or strong, logical inferences.\n\nQuestion: {question}\n\n Return only the final answer with no additional explanation or reasoning."
+
+class RunTally:
+    """What a run has done so far, for the progress bar: spend, requests served from the cache and, in tool mode, searching."""
+
+    def __init__(self, tool_mode: bool = False):
+        self.tool_mode = tool_mode
+        self.done = self.cached = self.searches = self.found = 0
+        self.spent = 0.0
+
+    def add(self, result: dict) -> None:
+        """Count one finished request (in tool mode, one episode)."""
+        self.done += 1
+        self.cached += bool(result.get("request_cache_hit"))
+        cost = current_cost(result)
+        if cost is not None:
+            self.spent += cost
+        if self.tool_mode:
+            self.searches += result["rag"]["n_searches"]
+            self.found += bool(result["rag"]["needle_retrieved"])
+
+    def postfix(self) -> str:
+        text = f"spent ${self.spent:.4f} | cached {self.cached}/{self.done}"
+        if self.tool_mode and self.done:
+            text += f" | searches {self.searches / self.done:.1f}/ep, needle found {100 * self.found / self.done:.0f}%"
+        return text
+
 
 class EmbeddingTally:
     """Embedding usage of a RAG run so far: tokens sent and their cost, cache hits, requests that needed no embedding."""
@@ -143,19 +172,31 @@ if __name__ == "__main__":
                     f"{args.rag.chunk_size}-token chunks, overlap {args.rag.chunk_overlap})")
     else:
         rag_line = f" (RAG {args.rag.method}: top {args.rag.top_k} of {args.rag.chunk_size}-token chunks, overlap {args.rag.chunk_overlap})"
+    tool_mode = args.rag is not None and args.rag.mode == "tool"
+    # In tool mode a placement is an episode of several API requests
+    unit = "episode" if tool_mode else "req"
     print(f"{label}: {args.model_name}, {len(selected_haystacks)} haystacks x {len(tests)} tests x "
-          f"{args.document_depth_percent_intervals} depths = {n_runs * args.document_depth_percent_intervals} requests"
-          + rag_line)
-    progress = tqdm(total=n_runs * args.document_depth_percent_intervals, desc=label, unit="req", dynamic_ncols=True)
+          f"{args.document_depth_percent_intervals} depths = {n_runs * args.document_depth_percent_intervals} "
+          f"{'episodes' if tool_mode else 'requests'}" + rag_line)
+    progress = tqdm(total=n_runs * args.document_depth_percent_intervals, desc=label, unit=unit, dynamic_ncols=True)
+    tally = RunTally(tool_mode)
     embeddings = EmbeddingTally() if args.rag and args.rag.uses_embeddings else None
     run_no = 0
-    spent = 0.0
+    current_test = ""
     all_results = []
     # Built by the first test and reused by the rest: reloading the tokenizer and re-tokenizing each book
     # for every test took most of the time of a run whose requests were all cached
     api_connector = None
     embedder = None
     search_model = None
+    def show_progress():
+        progress.set_postfix_str(f"{current_test} | {tally.postfix()}"
+                                 + (embeddings.postfix() if embeddings is not None else ""))
+
+    def count_result(result: dict) -> None:
+        tally.add(result)
+        show_progress()
+
     for haystack_no, haystack in enumerate(haystacks):
         # Filter inside the loop so haystack_no, and therefore the seed, matches a full run
         if haystack not in selected_haystacks:
@@ -166,8 +207,8 @@ if __name__ == "__main__":
 
         for test in tests:
             run_no += 1
-            progress.set_postfix_str(f"test {run_no}/{n_runs} {haystack_name} {test['test_name']} | spent ${spent:.4f}"
-                                  + (embeddings.postfix() if embeddings is not None else ""))
+            current_test = f"test {run_no}/{n_runs} {haystack_name} {test['test_name']}"
+            show_progress()
             tester = NoLiMa_Tester(
                 model_name=args.model_name,
                 model_configs_dir=args.model_configs_dir,
@@ -205,8 +246,8 @@ if __name__ == "__main__":
             search_model = getattr(tester, "search_model", None)
 
             results = tester.evaluate(progress=progress,
-                                      on_retrieval=embeddings.add if embeddings is not None else None)
-            spent += sum(c for c in map(current_cost, results) if c is not None)
+                                      on_retrieval=embeddings.add if embeddings is not None else None,
+                                      on_result=count_result)
             all_results += results
     progress.close()
 
