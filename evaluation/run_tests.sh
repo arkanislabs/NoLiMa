@@ -28,5 +28,6 @@ set -- \
 stage=0
 for config in "$@"; do
     stage=$((stage + 1))
-    python -u run_tests.py --config "$config" --progress_label "[$stage/$#]"
+    # 8 tests at once: each test waits for its slowest episode, so one at a time leaves the API mostly idle
+    python -u run_tests.py --config "$config" --concurrent_tests 8 --progress_label "[$stage/$#]"
 done

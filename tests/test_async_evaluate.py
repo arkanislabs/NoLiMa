@@ -362,6 +362,19 @@ def test_search_mode_gives_a_haystack_that_fits_in_top_k_the_whole_text_like_inj
                and r["rag"]["ranked"] is False for r in results)
 
 
+def test_tests_run_concurrently_place_their_needles_as_sequential_ones(make_tester, sent, tmp_path):
+    def testers(run):
+        return [make_tester(str(tmp_path / run / str(seed)), seed=seed, test_name=f"t{seed}") for seed in (1, 2, 3)]
+
+    sequential = [t.evaluate() for t in testers("seq")]
+    n_sent = len(sent)
+    loop = asyncio.get_event_loop()
+    concurrent = loop.run_until_complete(asyncio.gather(*(t.evaluate_async() for t in testers("con"))))
+    key = lambda results: [(r["selected_character"], r["placement_metadata"]) for r in results]
+    assert [key(r) for r in concurrent] == [key(r) for r in sequential]
+    assert len(sent) == n_sent   # the concurrent run's requests were identical, so all came from the cache
+
+
 def test_inject_result_files_are_unchanged(make_tester, sent, fake_embedder, tmp_path):
     make_tester(str(tmp_path / "run"), rag=SMALL_RAG).evaluate()
     (result_file,) = (tmp_path / "run").iterdir()

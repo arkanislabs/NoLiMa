@@ -261,6 +261,12 @@ class NoLiMa_Tester:
 
     def evaluate(self, progress: Optional[tqdm] = None, on_retrieval: Optional[Callable[[dict], None]] = None,
                  on_result: Optional[Callable[[dict], None]] = None) -> list:
+        """Runs `evaluate_async` to completion on the current event loop."""
+        return asyncio.get_event_loop().run_until_complete(
+            self.evaluate_async(progress=progress, on_retrieval=on_retrieval, on_result=on_result))
+
+    async def evaluate_async(self, progress: Optional[tqdm] = None, on_retrieval: Optional[Callable[[dict], None]] = None,
+                             on_result: Optional[Callable[[dict], None]] = None) -> list:
         """
         Runs the test, (over)writes its result file and returns the per-request results. Requests
         already in the request cache are not sent again, so re-running a test only pays for what is missing.
@@ -372,11 +378,11 @@ class NoLiMa_Tester:
                 if progress is not None:
                     progress.update(1)
 
-        loop = asyncio.get_event_loop()
-
+        # Everything above is synchronous, so tests run concurrently seed numpy and place their needles without
+        # interleaving: the placements are the same as in a sequential run.
         # Let every request finish before failing on one: each response is cached as it arrives,
         # so a re-run only pays for the requests that failed
-        responses = loop.run_until_complete(asyncio.gather(*map(tick, async_tasks), return_exceptions=True))
+        responses = await asyncio.gather(*map(tick, async_tasks), return_exceptions=True)
         errors = [response for response in responses if isinstance(response, BaseException)]
         if errors:
             raise errors[0]

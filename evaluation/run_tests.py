@@ -5,6 +5,7 @@
 # accordance with the terms of the Adobe license agreement accompanying
 # it.
 
+import asyncio
 import os
 
 # transformers warns at import that no deep-learning framework is installed; only its tokenizers are used
@@ -115,6 +116,7 @@ if __name__ == "__main__":
     parser.add_argument("--use_request_cache", type=bool, default=True, help="Answer identical requests from the request cache instead of the API")
     parser.add_argument("--rag", type=Optional[RAGConfig], default=None, help="RAG baseline: answer from the top_k retrieved chunks of the haystack instead of the whole haystack")
     parser.add_argument("--embedding_cache_dir", type=str, default=DEFAULT_EMBEDDING_CACHE_DIR, help="Directory of the embedding cache, shared by all runs")
+    parser.add_argument("--concurrent_tests", type=int, default=1, help="Tests to run at once; each runs all its depths at once")
     parser.add_argument("--progress_label", type=str, default="", help="Prefix for the progress bar, e.g. the stage of a multi-run script ([2/5])")
 
     args = parser.instantiate_classes(parser.parse_args())
@@ -186,74 +188,103 @@ if __name__ == "__main__":
     progress = tqdm(total=n_runs * args.document_depth_percent_intervals, desc=label, unit=unit, dynamic_ncols=True)
     tally = RunTally(tool_mode)
     embeddings = EmbeddingTally() if args.rag and args.rag.uses_embeddings else None
-    run_no = 0
-    current_test = ""
-    all_results = []
     # Built by the first test and reused by the rest: reloading the tokenizer and re-tokenizing each book
     # for every test took most of the time of a run whose requests were all cached
-    api_connector = None
-    embedder = None
-    search_model = None
+    shared = {"api_connector": None, "embedder": None, "search_model": None}
+    state = {"started": 0, "finished": 0, "current": ""}
+
     def show_progress():
-        progress.set_postfix_str(f"{current_test} | {tally.postfix()}"
-                                 + (embeddings.postfix() if embeddings is not None else ""))
+        running = state["started"] - state["finished"]
+        progress.set_postfix_str(f"test {state['started']}/{n_runs} {state['current']}"
+                                 + (f" ({running} running)" if args.concurrent_tests > 1 else "")
+                                 + f" | {tally.postfix()}" + (embeddings.postfix() if embeddings is not None else ""))
 
     def count_result(result: dict) -> None:
         tally.add(result)
         show_progress()
 
-    for haystack_no, haystack in enumerate(haystacks):
-        # Filter inside the loop so haystack_no, and therefore the seed, matches a full run
-        if haystack not in selected_haystacks:
-            continue
+    # Filter while enumerating so haystack_no, and therefore the seed, matches a full run
+    jobs = [(haystack_no, haystack, test) for haystack_no, haystack in enumerate(haystacks)
+            if haystack in selected_haystacks for test in tests]
+    books = {}   # each book is tokenized by its first test
+
+    def make_tester(haystack_no: int, haystack: str, test: dict) -> NoLiMa_Tester:
         haystack_path = os.path.join(args.haystack_dir, haystack)
-        haystack_name = haystack.split(".")[0]
-        book = BookHaystack(haystack_path)  # tokenized by its first test
+        if haystack_path not in books:
+            books[haystack_path] = BookHaystack(haystack_path)
+        tester = NoLiMa_Tester(
+            model_name=args.model_name,
+            model_configs_dir=args.model_configs_dir,
+            needle=test["needle"],
+            haystack_path=haystack_path,
+            results_dir=os.path.join(args.parent_results_dir, test["test_name"]),
+            retrieval_question=test["retrieval_question"],
+            gold_answers=json.dumps(test["gold_answers"]) if test["gold_answers"] != "" else "",
+            character_set=json.dumps(test["character_set"]) if test["character_set"] != "" else "",
+            system_prompt=test["system_prompt"],
+            use_default_system_prompt=args.use_default_system_prompt,
+            task_template=test["task_template"],
+            context_length=args.context_length,
+            document_depth_percent_min=args.document_depth_percent_min,
+            document_depth_percent_max=args.document_depth_percent_max,
+            document_depth_percent_intervals=args.document_depth_percent_intervals,
+            shift=args.shift,
+            static_depth=args.static_depth,
+            metric=args.metric,
+            log_placements_dir=args.log_placements_dir,
+            test_name=test["test_name"],
+            seed=test["seed"] + haystack_no,
+            distractor=test["distractor"],
+            request_cache_dir=args.request_cache_dir,
+            use_request_cache=args.use_request_cache,
+            api_connector=shared["api_connector"],
+            haystack=books[haystack_path],
+            rag=args.rag,
+            embedding_cache_dir=args.embedding_cache_dir,
+            embedder=shared["embedder"],
+            search_model=shared["search_model"]
+        )
+        shared["api_connector"] = tester.api_connector
+        shared["embedder"] = getattr(tester, "embedder", None)
+        shared["search_model"] = getattr(tester, "search_model", None)
+        return tester
 
-        for test in tests:
-            run_no += 1
-            current_test = f"test {run_no}/{n_runs} {haystack_name} {test['test_name']}"
+    async def run_all() -> list:
+        """Runs up to concurrent_tests tests at once, in order. After a test fails no new test starts; the running ones
+        finish (their responses are cached), then the first failure is raised."""
+        slots = asyncio.Semaphore(args.concurrent_tests)
+        running = []
+
+        def failed() -> bool:
+            return any(t.done() and not t.cancelled() and t.exception() is not None for t in running)
+
+        async def run(tester: NoLiMa_Tester) -> list:
+            try:
+                return await tester.evaluate_async(progress=progress,
+                                                   on_retrieval=embeddings.add if embeddings is not None else None,
+                                                   on_result=count_result)
+            finally:
+                state["finished"] += 1
+                slots.release()
+                show_progress()
+
+        for haystack_no, haystack, test in jobs:
+            await slots.acquire()
+            if failed():
+                slots.release()
+                break
+            tester = make_tester(haystack_no, haystack, test)
+            state["started"] += 1
+            state["current"] = f"{haystack.split('.')[0]} {test['test_name']}"
             show_progress()
-            tester = NoLiMa_Tester(
-                model_name=args.model_name,
-                model_configs_dir=args.model_configs_dir,
-                needle=test["needle"],
-                haystack_path=haystack_path,
-                results_dir=os.path.join(args.parent_results_dir, test["test_name"]),
-                retrieval_question=test["retrieval_question"],
-                gold_answers=json.dumps(test["gold_answers"]) if test["gold_answers"] != "" else "",
-                character_set=json.dumps(test["character_set"]) if test["character_set"] != "" else "",
-                system_prompt=test["system_prompt"],
-                use_default_system_prompt=args.use_default_system_prompt,
-                task_template=test["task_template"],
-                context_length=args.context_length,
-                document_depth_percent_min=args.document_depth_percent_min,
-                document_depth_percent_max=args.document_depth_percent_max,
-                document_depth_percent_intervals=args.document_depth_percent_intervals,
-                shift=args.shift,
-                static_depth=args.static_depth,
-                metric=args.metric,
-                log_placements_dir=args.log_placements_dir,
-                test_name=test["test_name"],
-                seed=test["seed"] + haystack_no,
-                distractor=test["distractor"],
-                request_cache_dir=args.request_cache_dir,
-                use_request_cache=args.use_request_cache,
-                api_connector=api_connector,
-                haystack=book,
-                rag=args.rag,
-                embedding_cache_dir=args.embedding_cache_dir,
-                embedder=embedder,
-                search_model=search_model
-            )
-            api_connector = tester.api_connector
-            embedder = getattr(tester, "embedder", None)
-            search_model = getattr(tester, "search_model", None)
+            running.append(asyncio.ensure_future(run(tester)))
+        outcomes = await asyncio.gather(*running, return_exceptions=True)
+        errors = [o for o in outcomes if isinstance(o, BaseException)]
+        if errors:
+            raise errors[0]
+        return [result for results in outcomes for result in results]
 
-            results = tester.evaluate(progress=progress,
-                                      on_retrieval=embeddings.add if embeddings is not None else None,
-                                      on_result=count_result)
-            all_results += results
+    all_results = asyncio.get_event_loop().run_until_complete(run_all())
     progress.close()
 
     print(f"{label} done. {cost_summary(all_results)}")
