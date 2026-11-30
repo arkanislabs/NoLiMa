@@ -179,6 +179,8 @@ if __name__ == "__main__":
                     f"{args.rag.chunk_size}-token chunks, overlap {args.rag.chunk_overlap})")
     else:
         rag_line = f" (RAG {args.rag.method}: top {args.rag.top_k} of {args.rag.chunk_size}-token chunks, overlap {args.rag.chunk_overlap})"
+    if args.rag is not None and args.rag.full_text:
+        rag_line = rag_line.replace(" (RAG", " (whole text + RAG", 1)
     tool_mode = args.rag is not None and args.rag.mode == "tool"
     # In tool mode a placement is an episode of several API requests
     unit = "episode" if tool_mode else "req"

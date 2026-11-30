@@ -22,8 +22,8 @@ from request_cache import RequestCache, DEFAULT_REQUEST_CACHE_DIR, cost_summary,
 from jsonargparse import ArgumentParser, ActionConfigFile
 from data.book_haystack import BookHaystack
 from embeddings import DEFAULT_EMBEDDING_CACHE_DIR, Embedder, load_embedder
-from rag import RAGConfig, RETRIEVERS, build_index, retrieve_context
-from search_agent import (SEARCH_TASK_TEMPLATE, OpenRouterModel, SearchSession, build_search_agent, build_search_model,
+from rag import FULL_TEXT_PASSAGES_HEADER, RAGConfig, RETRIEVERS, build_index, retrieve_context
+from search_agent import (FULL_TEXT_SEARCH_TASK_TEMPLATE, SEARCH_TASK_TEMPLATE, OpenRouterModel, SearchSession, build_search_agent, build_search_model,
                           run_search_episode, search_model_settings)
 from pydantic_ai.exceptions import ModelHTTPError, ModelRateLimitError   # after search_agent, which hides its banner
 
@@ -117,6 +117,8 @@ class NoLiMa_Tester:
         picks instead of the whole haystack; embeddings are cached in `embedding_cache_dir`. `embedder`, when given,
         is reused instead of loaded, like `api_connector`; it must come from `rag.embedding_model`. A `bm25` run
         loads no embedder.
+        With `rag.full_text`, the model also sees the whole haystack: inject mode puts the retrieved chunks after it,
+        and tool mode offers the `search` tool on top of it, which the model may leave unused.
         With `rag.mode == "tool"`, the model searches the haystack with a `search` tool instead (OpenRouter model
         configs only, else ValueError). `search_model`, when given, is reused instead of built, like `api_connector`;
         it must come from the same model config and connector cache.
@@ -208,6 +210,12 @@ class NoLiMa_Tester:
         self.eval_name = result_file_name(model_name, test_name, haystack_path, context_length)
 
     
+    def _logged_task_template(self) -> str:
+        """The template of the prompts this test sends (tool mode's own, unless the haystack fits in top_k chunks)."""
+        if self.rag is None or self.rag.mode != "tool":
+            return self.task_template
+        return FULL_TEXT_SEARCH_TASK_TEMPLATE if self.rag.full_text else SEARCH_TASK_TEMPLATE
+
     def _evaluate_response(self, response: str, gold_answers = None) -> int:
         if gold_answers is None:
             gold_answers = self.gold_answers
@@ -230,6 +238,11 @@ class NoLiMa_Tester:
         )
         if self._on_retrieval is not None:
             self._on_retrieval(info)
+        if self.rag.full_text and context != text:
+            # The whole text, then the retrieved chunks. When they are the whole text, the plain full-context prompt.
+            context = text + FULL_TEXT_PASSAGES_HEADER + context
+        elif self.rag.full_text:
+            info = {**info, "fallback": "whole_text"}
         response = await self.api_connector.generate_response(
             system_prompt=self.system_prompt,
             user_prompt=self.task_template.format(haystack=context, question=question),
@@ -248,7 +261,11 @@ class NoLiMa_Tester:
             # model the whole text in the test's own prompt: the request equals full context, and comes from its cache.
             response = await self._generate_with_rag(text, question, needle)
             return {**response, "rag": {**response["rag"], **WHOLE_TEXT_FALLBACK}}
-        user_prompt = SEARCH_TASK_TEMPLATE.format(max_searches=self.rag.max_searches, question=question)
+        if self.rag.full_text:
+            user_prompt = FULL_TEXT_SEARCH_TASK_TEMPLATE.format(haystack=text, max_searches=self.rag.max_searches,
+                                                                question=question)
+        else:
+            user_prompt = SEARCH_TASK_TEMPLATE.format(max_searches=self.rag.max_searches, question=question)
         async for attempt in AsyncRetrying(reraise=True, wait=SEARCH_RETRY_WAIT, stop=SEARCH_RETRY_STOP,
                                            retry=retry_if_exception(_is_rate_limited)):
             with attempt:
@@ -288,7 +305,7 @@ class NoLiMa_Tester:
             "gold_answers": self.gold_answers,
             "system_prompt": self.api_connector.SYSTEM_PROMPT if self.use_default_system_prompt else self.system_prompt,
             "use_default_system_prompt": self.use_default_system_prompt,
-            "task_template": SEARCH_TASK_TEMPLATE if self.rag is not None and self.rag.mode == "tool" else self.task_template,
+            "task_template": self._logged_task_template(),
             "haystack_path": self.haystack_path,
             "haystack_hash": self.haystack.get_hash(),
             "context_length": self.context_length,

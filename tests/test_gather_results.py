@@ -164,11 +164,19 @@ def test_report_shows_search_tool_table():
     report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
     assert ("- **RAG:** `method` = `hybrid`, `mode` = `tool`, `max_searches` = 10, `chunk_size` = 1000, `chunk_overlap` = 200, "
             "`top_k` = 3, `embedding_model` = `e`, ") in report
-    assert ("| Context length | Requests | Whole text | Chunks / request | Searches / request | Hit search cap | Needle found (any search) "
+    assert ("| Context length | Requests | Whole text | Chunks / request | Searches / request | No search | Hit search cap | Needle found (any search) "
             "| Needle in first search | Score when found | Score when not found | Embedding tokens | Embedding cost |") in report
-    assert "| 1K | 2 | 0.0 | 10.0 | 1.0 | 0.0 | 50.0 | 0.0 | 100.0 | 0.0 | 22,000 | $0.0004 |" in report
+    assert "| 1K | 2 | 0.0 | 10.0 | 1.0 | 50.0 | 0.0 | 50.0 | 0.0 | 100.0 | 0.0 | 22,000 | $0.0004 |" in report
     assert "### Retrieval" not in report
     assert "needle was not found whole in any chunk" not in report
+
+
+def test_report_shows_full_text_runs():
+    data = search_data()
+    data["rag"]["full_text"] = True
+    loaded = [("x.json", data)]
+    report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
+    assert "`max_searches` = 10, `full_text` = true (the whole text is in the prompt too), `chunk_size` = 1000" in report
 
 
 def test_whole_text_requests_are_left_out_of_the_search_columns():
@@ -181,7 +189,7 @@ def test_whole_text_requests_are_left_out_of_the_search_columns():
                     "first_search_needle_retrieved": None}
     loaded = [("x.json", data)]
     report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
-    assert "| 1K | 2 | 50.0 | 5.5 | 2.0 | 0.0 | 100.0 | 0.0 | 100.0 | -- | 12,000 | $0.0002 |" in report
+    assert "| 1K | 2 | 50.0 | 5.5 | 2.0 | 0.0 | 0.0 | 100.0 | 0.0 | 100.0 | -- | 12,000 | $0.0002 |" in report
 
 
 def test_all_whole_text_requests_show_no_search_stats():
@@ -191,7 +199,7 @@ def test_all_whole_text_requests_show_no_search_stats():
                     "searches": [], "n_searches": 0, "embedding": {"tokens": 0, "cost": 0.0}}
     loaded = [("x.json", data)]
     report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
-    assert "| 1K | 2 | 100.0 | 1.0 | -- | -- | -- | -- | -- | -- | 0 |" in report
+    assert "| 1K | 2 | 100.0 | 1.0 | -- | -- | -- | -- | -- | -- | -- | 0 |" in report
 
 
 def test_summarized_result_counts_searches():

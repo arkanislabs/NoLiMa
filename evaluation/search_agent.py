@@ -21,6 +21,8 @@ from rag import ChunkIndex, RAGConfig, add_usage, needle_ranks, rank_chunks, _ze
 from request_cache import RequestCache
 
 SEARCH_TASK_TEMPLATE = "You will answer a question about a book. You cannot read the book directly, but you can search it with the `search` tool, which returns the passages of the book that best match your query. You can search as many times as you need, up to {max_searches} searches.\n\nUse the information in the passages you find to answer the question. Your answer should be short and based on either explicitly stated facts or strong, logical inferences.\n\nQuestion: {question}\n\n Return only the final answer with no additional explanation or reasoning."
+# full_text tool mode: the NoLiMa prompt with the whole haystack, plus a search tool the model may use or not
+FULL_TEXT_SEARCH_TASK_TEMPLATE = "You will answer a question based on the following book snippet:\n\n{haystack}\n\nYou can also search the book snippet with the `search` tool, which returns the passages that best match your query. Searching is optional: use it only if it helps, up to {max_searches} searches.\n\nUse the information provided in the book snippet to answer the question. Your answer should be short and based on either explicitly stated facts or strong, logical inferences.\n\nQuestion: {question}\n\n Return only the final answer with no additional explanation or reasoning."
 SEARCH_TOOL_DESCRIPTION = "Search the book. Returns the {top_k} passages that best match the query, best match first."
 EMPTY_QUERY_RESULT = "Empty query: give a few words to search for."
 SEARCH_BUDGET_SPENT = "No searches left. Answer the question with what you have found."

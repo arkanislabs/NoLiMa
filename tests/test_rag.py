@@ -171,6 +171,9 @@ def test_rag_config_mode():
         RAGConfig(max_searches=0)
     assert "mode" not in RAGConfig().logged() and "max_searches" not in RAGConfig().logged()
     assert RAGConfig(mode="tool").logged()["max_searches"] == 10
+    # full_text is logged only when set, so files from before it existed keep the same settings
+    assert "full_text" not in RAGConfig().logged() and "full_text" not in RAGConfig(mode="tool").logged()
+    assert RAGConfig(full_text=True).logged()["full_text"] is True
 
 
 def test_rank_chunks_matches_retrieve_context():

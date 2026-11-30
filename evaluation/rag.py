@@ -20,6 +20,8 @@ RRF_K = 60
 BM25_K1 = 1.2
 BM25_B = 0.75
 CHUNK_SEPARATOR = "\n\n[...]\n\n"
+# full_text inject mode: the retrieved chunks follow the whole haystack in the test's {haystack} slot
+FULL_TEXT_PASSAGES_HEADER = "\n\nThe passages of the book snippet above that best match the question:\n\n"
 # Each method's scorers and constants as written to result files; change them together with the method.
 RETRIEVERS = {
     "hybrid": {"lexical": "bm25", "bm25_k1": BM25_K1, "bm25_b": BM25_B, "rrf_k": RRF_K},
@@ -37,12 +39,17 @@ class RAGConfig:
     method: str = "hybrid"
     mode: str = "inject"   # "inject" puts the top-k chunks in the prompt; "tool" lets the model call search(query)
     max_searches: int = 10
+    # The model also sees the whole haystack: inject mode adds the top-k chunks after it, tool mode offers the tool
+    full_text: bool = False
 
     def logged(self) -> dict:
-        """The settings as written to result files; the tool-only ones are left out in `inject` mode."""
+        """The settings as written to result files; the tool-only ones are left out in `inject` mode, and `full_text`
+        unless it is set, so files from before it existed keep the same settings."""
         logged = dataclasses.asdict(self)
         if self.mode == "inject":
             del logged["mode"], logged["max_searches"]
+        if not self.full_text:
+            del logged["full_text"]
         return logged
 
     @property

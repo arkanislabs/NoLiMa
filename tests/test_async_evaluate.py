@@ -1,3 +1,4 @@
+import dataclasses
 import asyncio
 import json
 import re
@@ -16,7 +17,8 @@ from conftest import CharTokenizer
 from data.book_haystack import BookHaystack
 from rag import RETRIEVERS, RAGConfig
 from request_cache import RequestCache
-from search_agent import SEARCH_TASK_TEMPLATE, build_search_model
+from rag import FULL_TEXT_PASSAGES_HEADER
+from search_agent import FULL_TEXT_SEARCH_TASK_TEMPLATE, SEARCH_TASK_TEMPLATE, build_search_model
 from test_search_agent import completion
 
 MODEL_CONFIG = {
@@ -360,6 +362,63 @@ def test_search_mode_gives_a_haystack_that_fits_in_top_k_the_whole_text_like_inj
     assert len(sent) == 3 and all(r["request_cache_hit"] for r in results)   # the full-context requests, from the cache
     assert all(r["rag"]["fallback"] == "whole_text" and r["rag"]["mode"] == "tool" and r["rag"]["n_searches"] == 0
                and r["rag"]["ranked"] is False for r in results)
+
+
+def test_full_text_rag_prompts_hold_the_whole_text_then_the_retrieved_chunks(make_tester, sent, fake_embedder, tmp_path):
+    make_tester(str(tmp_path / "full")).evaluate()
+    full_prompts = [request["messages"][-1]["content"] for request in sent]
+    results = make_tester(str(tmp_path / "rag"), rag=dataclasses.replace(SMALL_RAG, full_text=True)).evaluate()
+    prompts = [request["messages"][-1]["content"] for request in sent[3:]]
+    assert len(prompts) == 3
+    for full, prompt in zip(full_prompts, prompts):
+        text = full.removesuffix("\n\nQuestion: Which character has been to Helsinki?")
+        before, after = prompt.split(FULL_TEXT_PASSAGES_HEADER)
+        assert before == text   # the whole haystack, as in full context
+        assert "Kiasma" in after and len(after) < 200 and after.endswith("Question: Which character has been to Helsinki?")
+    assert all(len(r["rag"]["retrieved"]) == 1 and "fallback" not in r["rag"] for r in results)
+    (result_file,) = (tmp_path / "rag").iterdir()
+    saved = json.loads(result_file.read_text())
+    assert saved["rag"]["full_text"] is True and saved["task_template"] == "{haystack}\n\nQuestion: {question}"
+
+
+def test_full_text_rag_that_retrieves_everything_sends_the_full_context_prompt(make_tester, sent, fake_embedder, tmp_path):
+    make_tester(str(tmp_path / "full")).evaluate()
+    results = make_tester(str(tmp_path / "rag"), rag=RAGConfig(full_text=True)).evaluate()   # one 1000-token chunk
+    assert len(sent) == 3 and all(r["request_cache_hit"] for r in results)
+    assert all(r["rag"]["fallback"] == "whole_text" for r in results)
+
+
+def test_full_text_search_mode_puts_the_whole_text_in_the_prompt_and_offers_the_tool(
+        make_tester, sent, fake_embedder, search_model, tmp_path):
+    model, bodies = search_model
+    make_tester(str(tmp_path / "full")).evaluate()
+    texts = [request["messages"][-1]["content"].removesuffix("\n\nQuestion: Which character has been to Helsinki?")
+             for request in sent]
+    rag = dataclasses.replace(SEARCH_RAG, full_text=True)
+    results = make_tester(str(tmp_path / "tool"), rag=rag, search_model=model).evaluate()
+    assert all(r["rag"]["n_searches"] == 1 and r["n_turns"] == 2 for r in results)
+    first_turns = [body["messages"] for body in bodies if not any(m["role"] == "tool" for m in body["messages"])]
+    assert sorted(m[1]["content"] for m in first_turns) == sorted(
+        FULL_TEXT_SEARCH_TASK_TEMPLATE.format(haystack=text, max_searches=10, question="Which character has been to Helsinki?")
+        for text in texts)
+    assert all(any(tool["function"]["name"] == "search" for tool in body["tools"]) for body in bodies)
+    (result_file,) = (tmp_path / "tool").iterdir()
+    saved = json.loads(result_file.read_text())
+    assert saved["task_template"] == FULL_TEXT_SEARCH_TASK_TEMPLATE and saved["rag"]["full_text"] is True
+
+
+def test_full_text_search_mode_can_answer_without_searching(make_tester, fake_embedder, tmp_path):
+    (tmp_path / "model_configs" / "fake.json").write_text(json.dumps(OPENROUTER_CONFIG))
+
+    async def handler(request):
+        return httpx.Response(200, json=completion("Yuki"))
+
+    model = build_search_model(OPENROUTER_CONFIG, RequestCache(str(tmp_path / "cache")),
+                               inner_transport=httpx.MockTransport(handler))
+    rag = dataclasses.replace(SEARCH_RAG, full_text=True)
+    results = make_tester(str(tmp_path / "run"), rag=rag, search_model=model).evaluate()
+    assert all(r["response"] == "Yuki" and r["n_turns"] == 1 and r["rag"]["n_searches"] == 0
+               and r["rag"]["needle_retrieved"] is False and "fallback" not in r["rag"] for r in results)
 
 
 def test_tests_run_concurrently_place_their_needles_as_sequential_ones(make_tester, sent, tmp_path):

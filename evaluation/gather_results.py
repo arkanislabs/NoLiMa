@@ -159,7 +159,7 @@ def summarize_runs(loaded: list) -> dict:
         rag_stats = defaultdict(lambda: {"n": 0, "chunks": 0, "context_tokens": 0, **{name + suffix: 0 for name in RANKINGS for suffix in ("", "_n")},
                                          "found": 0, "retrieved_correct": 0, "missed_correct": 0, "no_needle": 0,
                                          "embedding_tokens": 0, "embedding_costs": []})
-        search_stats = defaultdict(lambda: {"n": 0, "whole_text": 0, "chunks": 0, "searches": 0, "hit_cap": 0, "found_any": 0, "found_first": 0,
+        search_stats = defaultdict(lambda: {"n": 0, "whole_text": 0, "chunks": 0, "searches": 0, "no_search": 0, "hit_cap": 0, "found_any": 0, "found_first": 0,
                                             "found_correct": 0, "missed_correct": 0, "turns": 0,
                                             "embedding_tokens": 0, "embedding_costs": []})
         rag_settings = {}
@@ -194,6 +194,7 @@ def summarize_runs(loaded: list) -> dict:
                         ss["whole_text"] += 1
                         continue
                     ss["searches"] += r["n_searches"]
+                    ss["no_search"] += r["n_searches"] == 0
                     ss["hit_cap"] += r["n_searches"] == rag["max_searches"]
                     ss["found_any"] += bool(r["needle_retrieved"])
                     ss["found_first"] += bool(r["first_search_needle_retrieved"])
@@ -392,6 +393,8 @@ def build_report(summaries: dict, models: dict, results_dirs: list) -> str:
             settings = [f"`method` = `{rag['method']}`"]
             if rag.get("mode") == "tool":
                 settings += ["`mode` = `tool`", f"`max_searches` = {rag['max_searches']}"]
+            if rag.get("full_text"):
+                settings.append("`full_text` = true (the whole text is in the prompt too)")
             settings += [f"`{k}` = {rag[k]}" for k in ("chunk_size", "chunk_overlap", "top_k")]
             settings.append(f"`embedding_model` = `{rag['embedding_model']}`" if rag["embedding_model"] else "`embedding_model` = none")
             settings.append("`retriever` = `" + ", ".join(f"{k}={v}" for k, v in rag["retriever"].items()) + "`")
@@ -445,6 +448,7 @@ def build_report(summaries: dict, models: dict, results_dirs: list) -> str:
                       "Needle retrieved is the share (%) of requests whose needle chunk was among the `top_k` chunks the run's `method` retrieved; "
                       "Hybrid, BM25 alone and Dense alone are the same share by each ranking, whichever method picked the context "
                       "(-- where the run did not compute it: a `bm25` run embeds nothing). "
+                      "With `full_text`, the prompt has the whole text and then the retrieved chunks; Context tokens counts only the chunks. "
                       "Score is accuracy (%) on the requests whose needle was retrieved and on those where it was missed. "
                       "BM25 and dense use ordinal ranks that break ties by chunk position, so when every BM25 score is 0, BM25 alone counts a hit "
                       "exactly when the needle is in the first `top_k` chunks (chance level over uniform depths). "
@@ -467,7 +471,9 @@ def build_report(summaries: dict, models: dict, results_dirs: list) -> str:
 
         if s["search_stats"]:
             lines += ["### Search tool", "",
-                      "The model searched the haystack with a `search` tool instead of receiving retrieved context. "
+                      "The model searched the haystack with a `search` tool instead of receiving retrieved context "
+                      "(with `full_text`, it also had the whole text in its prompt, and searching was optional). "
+                      "No search is the share (%) of requests answered without searching. "
                       "Hit search cap is the share (%) of requests that used all `max_searches`. "
                       "Needle found is the share (%) of requests where any search returned a needle chunk, and in first search where the first one did; "
                       "a request that answered without searching counts as not found. "
@@ -475,7 +481,7 @@ def build_report(summaries: dict, models: dict, results_dirs: list) -> str:
                       "test's own prompt, without the tool, so they equal full context; the search columns cover only the other requests. "
                       "Score is accuracy (%) on the requests where the needle was found and on those where it was not. "
                       "Embedding tokens and cost are what each result file recorded when it was written: texts served from the embedding cache count 0.", ""]
-            header = ["Context length", "Requests", "Whole text", "Chunks / request", "Searches / request", "Hit search cap", "Needle found (any search)",
+            header = ["Context length", "Requests", "Whole text", "Chunks / request", "Searches / request", "No search", "Hit search cap", "Needle found (any search)",
                       "Needle in first search", "Score when found", "Score when not found", "Embedding tokens", "Embedding cost"]
             rows = []
             for length, ss in s["search_stats"].items():
@@ -483,7 +489,8 @@ def build_report(summaries: dict, models: dict, results_dirs: list) -> str:
                 missed = n - ss["found_any"]
                 rows.append([
                     format_length(length), ss["n"], pct(ss["whole_text"] / ss["n"]), f"{ss['chunks'] / ss['n']:.1f}",
-                    f"{ss['searches'] / n:.1f}" if n else "--", pct(ss["hit_cap"] / n) if n else "--",
+                    f"{ss['searches'] / n:.1f}" if n else "--", pct(ss["no_search"] / n) if n else "--",
+                    pct(ss["hit_cap"] / n) if n else "--",
                     pct(ss["found_any"] / n) if n else "--", pct(ss["found_first"] / n) if n else "--",
                     pct(ss["found_correct"] / ss["found_any"]) if ss["found_any"] else "--",
                     pct(ss["missed_correct"] / missed) if missed else "--",
