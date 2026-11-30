@@ -25,4 +25,4 @@ rag:
   embedding_model: text_embedding_3_small_openrouter
   method: hybrid
   mode: tool
-  max_searches: 10
+  max_searches: 5
