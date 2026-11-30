@@ -206,3 +206,32 @@ def test_summarized_result_counts_searches():
     s = get_summarized_result(search_data())
     assert s["n_searches"] == 2 and s["n_needle_retrieved"] == 1
     assert "n_searches" not in get_summarized_result(rag_data())
+
+
+def test_report_shows_search_examples_with_question_needle_and_queries():
+    data = search_data()
+    data["retrieval_question"] = "Which character has been to South Africa?"
+    data["needle"] = "There was {CHAR} who was an engineer living in Calvinia."
+    searched = data["results"][0]
+    searched.update({"selected_character": "Megan", "response": "Megan", "placement_metadata": {"depth": 0.4}})
+    searched["rag"]["searches"][0]["turn"] = 1
+    searched["rag"]["searches"][1].update({"turn": 2, "query": "engineer `Calvinia`"})
+    loaded = [("x.json", data)]
+    report = build_report(summarize_runs(loaded, n_examples=2), summarize_models(loaded), ["results"])
+    assert "2 requests sampled at random from the 2 that had the tool" in report
+    assert "- **Question:** Which character has been to South Africa?" in report
+    assert "- **Needle:** There was Megan who was an engineer living in Calvinia." in report
+    assert "  - `a` (turn 1, missed the needle)" in report
+    assert "  - `` engineer `Calvinia` `` (turn 2, returned the needle)" in report
+    assert "- **Queries:** none (answered without searching)" in report
+
+
+def test_search_examples_are_reproducible_and_skip_whole_text_requests():
+    data = search_data()
+    data["results"][1]["rag"].update({"fallback": "whole_text"})
+    loaded = [("x.json", data)]
+    first = summarize_runs(loaded, n_examples=5, seed=3)["run"]["search_examples"]
+    assert first == summarize_runs(loaded, n_examples=5, seed=3)["run"]["search_examples"]
+    assert [e["searches"][0]["query"] for e in first] == ["a"]
+    assert summarize_runs(loaded, n_examples=0)["run"]["search_examples"] == []
+    assert "### Search examples" not in build_report(summarize_runs(loaded, n_examples=0), summarize_models(loaded), ["results"])

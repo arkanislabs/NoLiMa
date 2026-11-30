@@ -23,7 +23,8 @@ the NoLiMa paper, plus per-test scores, cut-offs, current and total cost and the
 model config, and, for RAG runs, the RAG settings and a retrieval table (needle
 retrieval rate by the run's method and by hybrid, BM25 and dense rank, score on retrieved and missed requests, embedding
 tokens and cost), for tool-mode runs a Search tool table (searches per request, search cap hits, needle found
-by any or the first search, score), and a warning when a run holds more than one file for the same
+by any or the first search, score) and a random sample of requests showing the
+test's question, the needle and the queries the model searched with, and a warning when a run holds more than one file for the same
 test, haystack and context length (those requests would be counted twice).
 
 The request cache (evaluation/results/request_cache/) is skipped: its entries are
@@ -33,12 +34,14 @@ Usage (from anywhere):
   python evaluation/gather_results.py                     # all of evaluation/results/
   python evaluation/gather_results.py RESULTS_DIR [...]   # specific result folders
   python evaluation/gather_results.py -o out.csv -r out.md
+  python evaluation/gather_results.py --n-examples 10 --seed 1   # more / different search examples
 """
 
 import argparse
 import csv
 import json
 import os
+import random
 from collections import Counter, defaultdict
 from datetime import datetime
 
@@ -57,6 +60,7 @@ THRESHOLD_RATIO = 0.85            # effective length: largest length scoring >= 
 LOW_RATIO = 0.5                   # scores below 50% of base are italicized
 FULL_RUN_REQUESTS = 5 * 58 * 26   # requests per context length in a full run (haystacks x tests x depths)
 RANKINGS = ("hybrid", "bm25", "dense")   # the needle ranks a RAG result can log
+N_SEARCH_EXAMPLES = 5             # tool-mode requests sampled per run to show their queries
 
 
 # ---------------------------------------------------------------- loading
@@ -146,8 +150,32 @@ def write_csv(results: list, output_path: str) -> None:
 
 # ---------------------------------------------------------------- aggregation
 
-def summarize_runs(loaded: list) -> dict:
-    """Aggregates request-level results per run. Returns {run: summary}."""
+def search_example(data: dict, res: dict) -> dict:
+    """What the report shows of one tool-mode request: the test's question and needle, and the model's queries."""
+    character = res.get("selected_character")
+    fill = (lambda text: text.replace("{CHAR}", character)) if character else (lambda text: text)
+    return {
+        "test": data["test_name"],
+        "length": data["context_length"],
+        "haystack": os.path.basename(data.get("haystack_path", "")),
+        "depth": (res.get("placement_metadata") or {}).get("depth"),
+        "question": fill(data.get("retrieval_question", "")),
+        "needle": fill(data.get("needle", "")),
+        "response": res.get("response"),
+        "metric": res["metric"],
+        "needle_retrieved": bool(res["rag"]["needle_retrieved"]),
+        "searches": [{"query": s["query"], "turn": s.get("turn"), "needle_retrieved": s["needle_retrieved"]}
+                     for s in res["rag"]["searches"]],
+        "budget_refusals": res["rag"].get("budget_refusals") or 0,
+    }
+
+
+def summarize_runs(loaded: list, n_examples: int = N_SEARCH_EXAMPLES, seed: int = 0) -> dict:
+    """
+    Aggregates request-level results per run. Returns {run: summary}.
+    For tool-mode runs, `n_examples` requests that had the tool are sampled per run (reproducibly, from `seed`
+    and the run name) to show their queries.
+    """
     by_run = defaultdict(list)
     for path, data in loaded:
         by_run[run_name(data)].append((path, data))
@@ -162,6 +190,7 @@ def summarize_runs(loaded: list) -> dict:
         search_stats = defaultdict(lambda: {"n": 0, "whole_text": 0, "chunks": 0, "searches": 0, "no_search": 0, "hit_cap": 0, "found_any": 0, "found_first": 0,
                                             "found_correct": 0, "missed_correct": 0, "turns": 0,
                                             "embedding_tokens": 0, "embedding_costs": []})
+        search_candidates = []   # (path, index in file, data, res) of tool-mode requests that had the tool
         rag_settings = {}
         rag_files = 0
         test_scores = defaultdict(lambda: defaultdict(list))   # test -> length -> metrics
@@ -177,7 +206,7 @@ def summarize_runs(loaded: list) -> dict:
             rag_files += rag is not None
             stats["haystacks"].add(os.path.basename(data.get("haystack_path", "")))
             stats["tests"].add(data["test_name"])
-            for res in data["results"]:
+            for i, res in enumerate(data["results"]):
                 stats["n"] += 1
                 stats["correct"] += res["metric"]
                 stats["cutoff"] += res.get("finish_reason") == "length"
@@ -193,6 +222,7 @@ def summarize_runs(loaded: list) -> dict:
                     if r.get("fallback") == "whole_text":   # answered from the whole text, without the tool
                         ss["whole_text"] += 1
                         continue
+                    search_candidates.append((path, i, data, res))
                     ss["searches"] += r["n_searches"]
                     ss["no_search"] += r["n_searches"] == 0
                     ss["hit_cap"] += r["n_searches"] == rag["max_searches"]
@@ -233,6 +263,12 @@ def summarize_runs(loaded: list) -> dict:
                         for _, data in files)
         repeated_files = sum(count - 1 for count in cells.values())
 
+        # Sorted first, so the sample depends only on the seed, the run and its requests, not on file walk order
+        search_candidates.sort(key=lambda c: (c[0], c[1]))
+        sampled = random.Random(f"{seed}:{run}").sample(search_candidates, min(n_examples, len(search_candidates)))
+        search_examples = sorted((search_example(data, res) for _, _, data, res in sampled),
+                                 key=lambda e: (e["length"], e["test"], e["haystack"], e["depth"] or 0))
+
         lengths = sorted(length_stats)
         scores = {length: length_stats[length]["correct"] / length_stats[length]["n"] for length in lengths}
 
@@ -263,6 +299,8 @@ def summarize_runs(loaded: list) -> dict:
             "rag": next((r for r in rag_settings.values() if r is not None), None),
             "rag_stats": dict(sorted(rag_stats.items())),
             "search_stats": dict(sorted(search_stats.items())),
+            "search_examples": search_examples,
+            "n_search_candidates": len(search_candidates),
             "n_rag_settings": len(rag_settings),
         }
     return summaries
@@ -304,6 +342,35 @@ def format_cost(cost) -> str:
     if cost is None:
         return "n/a"
     return "<$0.0001" if 0 < cost < 0.0001 else f"${cost:.4f}"
+
+
+def inline_code(text) -> str:
+    """`text` as one line of Markdown inline code, whatever backticks or newlines it holds."""
+    text = " ".join(str(text).split())
+    if not text:
+        return "*(empty)*"
+    return f"`` {text} ``" if "`" in text else f"`{text}`"
+
+
+def format_search_example(number: int, e: dict) -> list:
+    depth = "" if e["depth"] is None else f", depth {100 * e['depth']:.0f}%"
+    lines = [f"**{number}. `{e['test']}`**, {format_length(e['length'])}, `{e['haystack']}`{depth}: "
+             f"{'correct' if e['metric'] else 'wrong'}, needle {'found' if e['needle_retrieved'] else 'not found'}",
+             "",
+             f"- **Question:** {e['question']}",
+             f"- **Needle:** {e['needle']}",
+             f"- **Answer:** {inline_code(e['response'] or '')}"]
+    if not e["searches"]:
+        lines.append("- **Queries:** none (answered without searching)")
+    else:
+        lines.append(f"- **Queries ({len(e['searches'])}):**")
+        for s in e["searches"]:
+            turn = f"turn {s['turn']}, " if s["turn"] is not None else ""
+            found = "returned the needle" if s["needle_retrieved"] else "missed the needle"
+            lines.append(f"  - {inline_code(s['query'])} ({turn}{found})")
+    if e["budget_refusals"]:
+        lines.append(f"- {e['budget_refusals']} more search call(s) refused: the `max_searches` budget was spent")
+    return lines + [""]
 
 
 def md_table(header: list, rows: list) -> list:
@@ -498,6 +565,14 @@ def build_report(summaries: dict, models: dict, results_dirs: list) -> str:
                 ])
             lines += md_table(header, rows) + [""]
 
+        if s["search_examples"]:
+            lines += ["### Search examples", "",
+                      f"{len(s['search_examples'])} requests sampled at random from the {s['n_search_candidates']:,} that had the tool "
+                      "(whole-text requests left out), with the test's question, the needle as placed in the haystack, the model's answer "
+                      "and each query it searched with, in call order. Re-run with `--seed` for another sample or `--n-examples` for more.", ""]
+            for number, example in enumerate(s["search_examples"], 1):
+                lines += format_search_example(number, example)
+
         lines += ["### Per test", "", "Accuracy (%) of each question-needle test, over its haystacks and depths.", ""]
         header = ["Test"] + [format_length(length) for length in s["lengths"]]
         rows = [[f"`{test}`"] + [pct(np.mean(per_length[length])) if length in per_length else "--" for length in s["lengths"]]
@@ -523,7 +598,12 @@ def main() -> None:
                         help=f"CSV output path (default: {DEFAULT_OUTPUT_PATH})")
     parser.add_argument("-r", "--report", default=DEFAULT_REPORT_PATH,
                         help=f"Markdown report path (default: {DEFAULT_REPORT_PATH})")
+    parser.add_argument("--n-examples", type=int, default=N_SEARCH_EXAMPLES,
+                        help=f"Tool-mode requests sampled per run to show their question, needle and queries (default: {N_SEARCH_EXAMPLES}; 0 for none)")
+    parser.add_argument("--seed", type=int, default=0, help="Seed for sampling those requests (default: 0)")
     args = parser.parse_args()
+    if args.n_examples < 0:
+        parser.error("--n-examples must be >= 0")
 
     loaded = []
     for results_dir in args.results_dirs:
@@ -541,7 +621,8 @@ def main() -> None:
     write_csv([get_summarized_result(data) for _, data in loaded], args.output)
     print(f"Wrote {len(loaded)} rows to {args.output}")
 
-    report = build_report(summarize_runs(loaded), summarize_models(loaded), args.results_dirs)
+    report = build_report(summarize_runs(loaded, n_examples=args.n_examples, seed=args.seed), summarize_models(loaded),
+                          args.results_dirs)
     os.makedirs(os.path.dirname(os.path.abspath(args.report)), exist_ok=True)
     with open(args.report, "w") as f:
         f.write(report + "\n")
