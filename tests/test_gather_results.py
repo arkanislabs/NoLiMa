@@ -134,3 +134,104 @@ def test_report_warns_when_a_run_mixes_rag_settings():
     loaded = [("a.json", result_data()), ("b.json", rag_data())]
     report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
     assert "Results mix 2 different RAG settings (no RAG counts as one); their scores are averaged together." in report
+
+
+def search_data():
+    data = result_data()
+    data["rag"] = {"chunk_size": 1000, "chunk_overlap": 200, "top_k": 3, "embedding_model": "e", "method": "hybrid",
+                   "mode": "tool", "max_searches": 10,
+                   "retriever": {"lexical": "bm25", "bm25_k1": 1.2, "bm25_b": 0.75, "rrf_k": 60},
+                   "embedding_config": {"model": "openai/text-embedding-3-small"}}
+    data["results"] = [res(0.001), res(0.002)]
+    searched, answered = data["results"]
+    searched["n_turns"], answered["n_turns"] = 3, 1
+    searched["rag"] = {"mode": "tool", "n_chunks": 10, "ranked": {}, "needle_chunks": [4], "n_searches": 2, "budget_refusals": 0,
+                       "searches": [{"query": "a", "retrieved": [0, 1, 2], "needle_rank": {"hybrid": 5}, "needle_retrieved": False,
+                                     "embedding": {}},
+                                    {"query": "b", "retrieved": [4, 1, 2], "needle_rank": {"hybrid": 1}, "needle_retrieved": True,
+                                     "embedding": {}}],
+                       "needle_retrieved": True, "first_search_needle_retrieved": False, "context_tokens": 4800,
+                       "embedding": {"texts_sent": 12, "cache_hits": 0, "tokens": 12000, "cost": 0.00024}}
+    answered["metric"] = 0
+    answered["rag"] = {"mode": "tool", "n_chunks": 10, "ranked": {}, "needle_chunks": [4], "n_searches": 0, "budget_refusals": 0,
+                       "searches": [], "needle_retrieved": False, "first_search_needle_retrieved": False, "context_tokens": 0,
+                       "embedding": {"texts_sent": 10, "cache_hits": 0, "tokens": 10000, "cost": 0.0002}}
+    return data
+
+
+def test_report_shows_search_tool_table():
+    loaded = [("x.json", search_data())]
+    report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
+    assert ("- **RAG:** `method` = `hybrid`, `mode` = `tool`, `max_searches` = 10, `chunk_size` = 1000, `chunk_overlap` = 200, "
+            "`top_k` = 3, `embedding_model` = `e`, ") in report
+    assert ("| Context length | Requests | Whole text | Chunks / request | Searches / request | No search | Hit search cap | Needle found (any search) "
+            "| Needle in first search | Score when found | Score when not found | Embedding tokens | Embedding cost |") in report
+    assert "| 1K | 2 | 0.0 | 10.0 | 1.0 | 50.0 | 0.0 | 50.0 | 0.0 | 100.0 | 0.0 | 22,000 | $0.0004 |" in report
+    assert "### Retrieval" not in report
+    assert "needle was not found whole in any chunk" not in report
+
+
+def test_report_shows_full_text_runs():
+    data = search_data()
+    data["rag"]["full_text"] = True
+    loaded = [("x.json", data)]
+    report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
+    assert "`max_searches` = 10, `full_text` = true (the whole text is in the prompt too), `chunk_size` = 1000" in report
+
+
+def test_whole_text_requests_are_left_out_of_the_search_columns():
+    data = search_data()
+    whole = data["results"][1]
+    whole["metric"] = 1
+    whole["rag"] = {"n_chunks": 1, "ranked": False, "retrieved": [0], "needle_chunks": [0], "needle_rank": {"hybrid": 1},
+                    "needle_retrieved": True, "context_tokens": 250, "embedding": {"texts_sent": 0, "cache_hits": 0, "tokens": 0, "cost": 0.0},
+                    "mode": "tool", "fallback": "whole_text", "searches": [], "n_searches": 0, "budget_refusals": 0,
+                    "first_search_needle_retrieved": None}
+    loaded = [("x.json", data)]
+    report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
+    assert "| 1K | 2 | 50.0 | 5.5 | 2.0 | 0.0 | 0.0 | 100.0 | 0.0 | 100.0 | -- | 12,000 | $0.0002 |" in report
+
+
+def test_all_whole_text_requests_show_no_search_stats():
+    data = search_data()
+    for r in data["results"]:
+        r["rag"] = {"n_chunks": 1, "ranked": False, "needle_retrieved": True, "mode": "tool", "fallback": "whole_text",
+                    "searches": [], "n_searches": 0, "embedding": {"tokens": 0, "cost": 0.0}}
+    loaded = [("x.json", data)]
+    report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
+    assert "| 1K | 2 | 100.0 | 1.0 | -- | -- | -- | -- | -- | -- | -- | 0 |" in report
+
+
+def test_summarized_result_counts_searches():
+    s = get_summarized_result(search_data())
+    assert s["n_searches"] == 2 and s["n_needle_retrieved"] == 1
+    assert "n_searches" not in get_summarized_result(rag_data())
+
+
+def test_report_shows_search_examples_with_question_needle_and_queries():
+    data = search_data()
+    data["retrieval_question"] = "Which character has been to South Africa?"
+    data["needle"] = "There was {CHAR} who was an engineer living in Calvinia."
+    searched = data["results"][0]
+    searched.update({"selected_character": "Megan", "response": "Megan", "placement_metadata": {"depth": 0.4}})
+    searched["rag"]["searches"][0]["turn"] = 1
+    searched["rag"]["searches"][1].update({"turn": 2, "query": "engineer `Calvinia`"})
+    loaded = [("x.json", data)]
+    report = build_report(summarize_runs(loaded, n_examples=2), summarize_models(loaded), ["results"])
+    assert "2 requests sampled at random from the 2 that had the tool" in report
+    assert "- **Question:** Which character has been to South Africa?" in report
+    assert "- **Needle:** There was Megan who was an engineer living in Calvinia." in report
+    assert "  - `a` (turn 1, missed the needle)" in report
+    assert "  - `` engineer `Calvinia` `` (turn 2, returned the needle)" in report
+    assert "- **Queries:** none (answered without searching)" in report
+
+
+def test_search_examples_are_reproducible_and_skip_whole_text_requests():
+    data = search_data()
+    data["results"][1]["rag"].update({"fallback": "whole_text"})
+    loaded = [("x.json", data)]
+    first = summarize_runs(loaded, n_examples=5, seed=3)["run"]["search_examples"]
+    assert first == summarize_runs(loaded, n_examples=5, seed=3)["run"]["search_examples"]
+    assert [e["searches"][0]["query"] for e in first] == ["a"]
+    assert summarize_runs(loaded, n_examples=0)["run"]["search_examples"] == []
+    assert "### Search examples" not in build_report(summarize_runs(loaded, n_examples=0), summarize_models(loaded), ["results"])

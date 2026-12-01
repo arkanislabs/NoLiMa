@@ -13,6 +13,7 @@ from tqdm import tqdm
 import asyncio
 
 import numpy as np
+from tenacity import AsyncRetrying, retry_if_exception, stop_after_delay, wait_random
 
 from async_api_connector import APIConnector
 from env_utils import load_env, expand_env_vars, redact_secrets
@@ -21,7 +22,21 @@ from request_cache import RequestCache, DEFAULT_REQUEST_CACHE_DIR, cost_summary,
 from jsonargparse import ArgumentParser, ActionConfigFile
 from data.book_haystack import BookHaystack
 from embeddings import DEFAULT_EMBEDDING_CACHE_DIR, Embedder, load_embedder
-from rag import RAGConfig, RETRIEVERS, retrieve_context
+from rag import FULL_TEXT_PASSAGES_HEADER, RAGConfig, RETRIEVERS, build_index, retrieve_context
+from search_agent import (FULL_TEXT_SEARCH_TASK_TEMPLATE, SEARCH_TASK_TEMPLATE, OpenRouterModel, SearchSession, build_search_agent, build_search_model,
+                          run_search_episode, search_model_settings)
+from pydantic_ai.exceptions import ModelHTTPError, ModelRateLimitError   # after search_agent, which hides its banner
+
+
+# A rate-limited search episode is run again with the policy inject mode applies to RateLimitError
+# (`APIConnector._send`); its earlier turns replay from the request cache
+SEARCH_RETRY_WAIT = wait_random(1, 20)
+SEARCH_RETRY_STOP = stop_after_delay(300)
+
+
+def _is_rate_limited(error: BaseException) -> bool:
+    """Any 429, like openai's RateLimitError that inject mode retries."""
+    return isinstance(error, ModelRateLimitError) or (isinstance(error, ModelHTTPError) and error.status_code == 429)
 
 
 def result_file_name(model_name: str, test_name: str, haystack_path: str, context_length: int) -> str:
@@ -51,6 +66,11 @@ def changed_settings(existing_path: str, outputs: dict) -> list:
     new = json.loads(json.dumps(outputs))  # compare as stored (e.g. tuples become lists)
     keys = (set(existing) | set(new)) - _NOT_SETTINGS
     return sorted(key for key in keys if existing.get(key) != new.get(key))
+
+
+# The tool-mode fields of a request answered without the tool (the haystack fit in top_k chunks)
+WHOLE_TEXT_FALLBACK = {"mode": "tool", "fallback": "whole_text", "searches": [], "n_searches": 0, "budget_refusals": 0,
+                       "first_search_needle_retrieved": None}
 
 
 class NoLiMa_Tester:
@@ -84,7 +104,8 @@ class NoLiMa_Tester:
         haystack: Optional[BookHaystack] = None,
         rag: Optional[RAGConfig] = None,
         embedding_cache_dir: str = DEFAULT_EMBEDDING_CACHE_DIR,
-        embedder: Optional[Embedder] = None
+        embedder: Optional[Embedder] = None,
+        search_model: Optional[OpenRouterModel] = None
     ) -> None:
         """
         `api_connector` and `haystack`, when given, are reused instead of built: loading a tokenizer takes
@@ -96,6 +117,11 @@ class NoLiMa_Tester:
         picks instead of the whole haystack; embeddings are cached in `embedding_cache_dir`. `embedder`, when given,
         is reused instead of loaded, like `api_connector`; it must come from `rag.embedding_model`. A `bm25` run
         loads no embedder.
+        With `rag.full_text`, the model also sees the whole haystack: inject mode puts the retrieved chunks after it,
+        and tool mode offers the `search` tool on top of it, which the model may leave unused.
+        With `rag.mode == "tool"`, the model searches the haystack with a `search` tool instead (OpenRouter model
+        configs only, else ValueError). `search_model`, when given, is reused instead of built, like `api_connector`;
+        it must come from the same model config and connector cache.
         """
         self.model_name = model_name
         self.model_config_path = os.path.join(model_configs_dir, model_name + ".json")
@@ -165,6 +191,13 @@ class NoLiMa_Tester:
         self.distractor = distractor
         
         self.rag = rag
+        if rag is not None and rag.mode == "tool":
+            # Built before the embedder: a model config that cannot run tool mode fails before anything is loaded
+            self.search_model = search_model or build_search_model(self.model_config, self.api_connector.cache)
+            # The same system prompt as build_messages sends in inject mode
+            default_prompt = self.api_connector.SYSTEM_PROMPT
+            self._search_agent = build_search_agent(self.search_model, default_prompt or system_prompt, rag)
+            self._search_settings = search_model_settings(self.model_config)
         self.embedder = None
         if rag is not None and rag.uses_embeddings:
             # Reused like `api_connector`: one embedding client (and its connection pool) for the whole run
@@ -177,6 +210,12 @@ class NoLiMa_Tester:
         self.eval_name = result_file_name(model_name, test_name, haystack_path, context_length)
 
     
+    def _logged_task_template(self) -> str:
+        """The template of the prompts this test sends (tool mode's own, unless the haystack fits in top_k chunks)."""
+        if self.rag is None or self.rag.mode != "tool":
+            return self.task_template
+        return FULL_TEXT_SEARCH_TASK_TEMPLATE if self.rag.full_text else SEARCH_TASK_TEMPLATE
+
     def _evaluate_response(self, response: str, gold_answers = None) -> int:
         if gold_answers is None:
             gold_answers = self.gold_answers
@@ -199,6 +238,11 @@ class NoLiMa_Tester:
         )
         if self._on_retrieval is not None:
             self._on_retrieval(info)
+        if self.rag.full_text and context != text:
+            # The whole text, then the retrieved chunks. When they are the whole text, the plain full-context prompt.
+            context = text + FULL_TEXT_PASSAGES_HEADER + context
+        elif self.rag.full_text:
+            info = {**info, "fallback": "whole_text"}
         response = await self.api_connector.generate_response(
             system_prompt=self.system_prompt,
             user_prompt=self.task_template.format(haystack=context, question=question),
@@ -208,12 +252,45 @@ class NoLiMa_Tester:
         )
         return {**response, "rag": info}
 
-    def evaluate(self, progress: Optional[tqdm] = None, on_retrieval: Optional[Callable[[dict], None]] = None) -> list:
+    async def _generate_with_search(self, text: str, question: str, needle: str) -> dict:
+        embed = self.embedder.embed if self.embedder is not None else None
+        index = await build_index(text, self.rag, self.api_connector.encode, self.api_connector.decode, embed,
+                                  encode_in_thread=self.api_connector.encode_in_thread)
+        if not index.ranked:
+            # The haystack fits in top_k chunks, so a search could only return all of it. Like inject mode, give the
+            # model the whole text in the test's own prompt: the request equals full context, and comes from its cache.
+            response = await self._generate_with_rag(text, question, needle)
+            return {**response, "rag": {**response["rag"], **WHOLE_TEXT_FALLBACK}}
+        if self.rag.full_text:
+            user_prompt = FULL_TEXT_SEARCH_TASK_TEMPLATE.format(haystack=text, max_searches=self.rag.max_searches,
+                                                                question=question)
+        else:
+            user_prompt = SEARCH_TASK_TEMPLATE.format(max_searches=self.rag.max_searches, question=question)
+        async for attempt in AsyncRetrying(reraise=True, wait=SEARCH_RETRY_WAIT, stop=SEARCH_RETRY_STOP,
+                                           retry=retry_if_exception(_is_rate_limited)):
+            with attempt:
+                session = SearchSession(index, needle, self.rag, embed)   # a fresh search log and budget per attempt
+                episode = await run_search_episode(self._search_agent, self._search_settings, session, user_prompt)
+        info = session.log()
+        if self._on_retrieval is not None:
+            self._on_retrieval(info)
+        return {**episode, "rag": info}
+
+    def evaluate(self, progress: Optional[tqdm] = None, on_retrieval: Optional[Callable[[dict], None]] = None,
+                 on_result: Optional[Callable[[dict], None]] = None) -> list:
+        """Runs `evaluate_async` to completion on the current event loop."""
+        return asyncio.get_event_loop().run_until_complete(
+            self.evaluate_async(progress=progress, on_retrieval=on_retrieval, on_result=on_result))
+
+    async def evaluate_async(self, progress: Optional[tqdm] = None, on_retrieval: Optional[Callable[[dict], None]] = None,
+                             on_result: Optional[Callable[[dict], None]] = None) -> list:
         """
         Runs the test, (over)writes its result file and returns the per-request results. Requests
         already in the request cache are not sent again, so re-running a test only pays for what is missing.
         `progress`, when given, is advanced by one as each request finishes and receives this test's messages.
-        `on_retrieval`, when given, is called with each request's retrieval log (RAG only) as soon as its retrieval is done.
+        `on_retrieval`, when given, is called with each request's retrieval log (RAG only) as soon as its retrieval is done
+        (in tool mode, when its episode is done).
+        `on_result`, when given, is called with each request's result as soon as it finishes, before `progress` advances.
         """
         self._on_retrieval = on_retrieval
         write = progress.write if progress is not None else print
@@ -228,7 +305,7 @@ class NoLiMa_Tester:
             "gold_answers": self.gold_answers,
             "system_prompt": self.api_connector.SYSTEM_PROMPT if self.use_default_system_prompt else self.system_prompt,
             "use_default_system_prompt": self.use_default_system_prompt,
-            "task_template": self.task_template,
+            "task_template": self._logged_task_template(),
             "haystack_path": self.haystack_path,
             "haystack_hash": self.haystack.get_hash(),
             "context_length": self.context_length,
@@ -248,7 +325,7 @@ class NoLiMa_Tester:
             outputs["distractor"] = self.distractor
         if self.rag is not None:
             # RETRIEVERS is read here, not at import, so the file records the method that produced it
-            outputs["rag"] = {**dataclasses.asdict(self.rag), "retriever": dict(RETRIEVERS[self.rag.method])}
+            outputs["rag"] = {**self.rag.logged(), "retriever": dict(RETRIEVERS[self.rag.method])}
             if self.embedder is not None:
                 outputs["rag"]["embedding_config"] = self.embedder.logged_config
         # Logged so the report can show the settings the results were produced with
@@ -294,6 +371,8 @@ class NoLiMa_Tester:
                     temperature=self.model_config["temperature"],
                     top_p=self.model_config["top_p"]
                 ))
+            elif self.rag.mode == "tool":
+                async_tasks.append(self._generate_with_search(placement_output["text"], retrieval_question, needle))
             else:
                 async_tasks.append(self._generate_with_rag(placement_output["text"], retrieval_question, needle))
 
@@ -308,16 +387,19 @@ class NoLiMa_Tester:
 
         async def tick(task):
             try:
-                return await task
+                result = await task
+                if on_result is not None:
+                    on_result(result)
+                return result
             finally:
                 if progress is not None:
                     progress.update(1)
 
-        loop = asyncio.get_event_loop()
-
+        # Everything above is synchronous, so tests run concurrently seed numpy and place their needles without
+        # interleaving: the placements are the same as in a sequential run.
         # Let every request finish before failing on one: each response is cached as it arrives,
         # so a re-run only pays for the requests that failed
-        responses = loop.run_until_complete(asyncio.gather(*map(tick, async_tasks), return_exceptions=True))
+        responses = await asyncio.gather(*map(tick, async_tasks), return_exceptions=True)
         errors = [response for response in responses if isinstance(response, BaseException)]
         if errors:
             raise errors[0]

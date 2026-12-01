@@ -178,3 +178,13 @@ def test_write_json_atomic_keeps_the_old_file_when_writing_fails(tmp_path):
     with pytest.raises(TypeError):
         write_json_atomic(str(path), {"a": object()})
     assert json.loads(path.read_text()) == {"a": 1} and os.listdir(tmp_path) == ["r.json"]
+
+
+def test_current_cost_of_multi_turn_result():
+    def turn(hit, cost):
+        return {"request_cache_hit": hit, "cost": cost}
+
+    from request_cache import current_cost
+    assert current_cost({"turns": [turn(True, 0.002), turn(False, 0.001), turn(False, 0.003)]}) == pytest.approx(0.004)
+    assert current_cost({"turns": [turn(True, 0.002), turn(False, None)]}) is None
+    assert current_cost({"turns": [turn(True, None)]}) == 0.0

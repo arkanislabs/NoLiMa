@@ -1,8 +1,13 @@
+import dataclasses
 import asyncio
 import json
+import re
+
+import httpx
 
 import numpy as np
 import pytest
+from tenacity import wait_none
 
 import async_api_connector
 import async_evaluate
@@ -11,6 +16,10 @@ from async_evaluate import NoLiMa_Tester, result_file_name
 from conftest import CharTokenizer
 from data.book_haystack import BookHaystack
 from rag import RETRIEVERS, RAGConfig
+from request_cache import RequestCache
+from rag import FULL_TEXT_PASSAGES_HEADER
+from search_agent import FULL_TEXT_SEARCH_TASK_TEMPLATE, SEARCH_TASK_TEMPLATE, build_search_model
+from test_search_agent import completion
 
 MODEL_CONFIG = {
     "model": "test/model",
@@ -279,3 +288,185 @@ def test_a_dense_run_records_its_method(make_tester, sent, fake_embedder, tmp_pa
     saved = json.loads(result_file.read_text())["rag"]
     assert saved["method"] == "dense" and saved["retriever"] == {"similarity": "cosine"}
     assert saved["embedding_config"] == {"model": "fake/embedding"}
+
+
+OPENROUTER_CONFIG = {**MODEL_CONFIG, "api_url": "https://openrouter.ai/api/v1"}
+# 100-token chunks of the 200-token haystack: more chunks than top_k, so the model searches (fewer would give it the whole text)
+SEARCH_RAG = RAGConfig(mode="tool", chunk_size=100, chunk_overlap=60, top_k=2)
+
+
+@pytest.fixture
+def search_model(tmp_path):
+    """An OpenRouter model config for the tester, and a search model over a MockTransport that records request bodies.
+    The script searches once, then answers with the passage ids the search returned."""
+    (tmp_path / "model_configs" / "fake.json").write_text(json.dumps(OPENROUTER_CONFIG))
+    bodies = []
+
+    async def handler(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        await asyncio.sleep(0.01)   # like network latency: the other placements send their first turn meanwhile
+        tool_messages = [m for m in body["messages"] if m["role"] == "tool"]
+        if not tool_messages:
+            return httpx.Response(200, json=completion(calls=["Kiasma"]))
+        ids = re.findall(r"\[passage (\d+)\]", tool_messages[-1]["content"])
+        return httpx.Response(200, json=completion(f"Yuki, from passages {' '.join(ids)}"))
+
+    model = build_search_model(OPENROUTER_CONFIG, RequestCache(str(tmp_path / "cache")),
+                               inner_transport=httpx.MockTransport(handler))
+    return model, bodies
+
+
+def test_search_mode_result_file(make_tester, fake_embedder, search_model, tmp_path):
+    model, bodies = search_model
+    results = make_tester(str(tmp_path / "run"), rag=SEARCH_RAG, search_model=model).evaluate()
+    assert len(results) == 3
+    assert all(r["rag"]["mode"] == "tool" and r["rag"]["n_searches"] == 1 and len(r["turns"]) == r["n_turns"] == 2
+               for r in results)
+    assert [r["metric"] for r in results] == [int(r["selected_character"] in r["response"]) for r in results]
+    (result_file,) = (tmp_path / "run").iterdir()
+    saved = json.loads(result_file.read_text())
+    assert saved["task_template"] == SEARCH_TASK_TEMPLATE
+    assert saved["rag"] == {"chunk_size": 100, "chunk_overlap": 60, "top_k": 2,
+                            "embedding_model": "text_embedding_3_small_openrouter", "method": "hybrid",
+                            "mode": "tool", "max_searches": 10,
+                            "retriever": {"lexical": "bm25", "bm25_k1": 1.2, "bm25_b": 0.75, "rrf_k": 60},
+                            "embedding_config": {"model": "fake/embedding"}}
+    assert not any("Line 150 of the book" in json.dumps(body) for body in bodies)
+    first = bodies[0]["messages"]
+    assert [m["role"] for m in first] == ["system", "user"]
+    assert first[1]["content"] == SEARCH_TASK_TEMPLATE.format(max_searches=10, question="Which character has been to Helsinki?")
+
+
+def test_search_episodes_share_the_first_turn_and_keep_their_own_logs(make_tester, fake_embedder, search_model, tmp_path):
+    model, bodies = search_model
+    rag = RAGConfig(mode="tool", chunk_size=100, chunk_overlap=60, top_k=1)
+    results = make_tester(str(tmp_path / "run"), rag=rag, search_model=model).evaluate()
+    first_turns = [body for body in bodies if not any(m["role"] == "tool" for m in body["messages"])]
+    assert len(first_turns) == 1 and len(bodies) == 4
+    assert [r["turns"][0]["request_cache_hit"] for r in results].count(False) == 1
+    assert all(len(r["turns"]) == r["n_turns"] == 2 for r in results)
+    retrieved = [r["rag"]["searches"][0]["retrieved"] for r in results]
+    assert len({tuple(ids) for ids in retrieved}) == 3   # each depth finds the needle in another chunk
+    assert [r["response"] for r in results] == [f"Yuki, from passages {' '.join(map(str, ids))}" for ids in retrieved]
+    assert len({r["turns"][1]["request_hash"] for r in results}) == 3
+
+
+def test_search_mode_gives_a_haystack_that_fits_in_top_k_the_whole_text_like_inject(
+        make_tester, sent, fake_embedder, search_model, tmp_path):
+    model, bodies = search_model
+    make_tester(str(tmp_path / "full")).evaluate()
+    rag = RAGConfig(mode="tool", top_k=3)   # 1000-token chunks: the 200-token haystack is one chunk
+    results = make_tester(str(tmp_path / "tool"), rag=rag, search_model=model).evaluate()
+    assert bodies == []   # the search tool was never used
+    assert len(sent) == 3 and all(r["request_cache_hit"] for r in results)   # the full-context requests, from the cache
+    assert all(r["rag"]["fallback"] == "whole_text" and r["rag"]["mode"] == "tool" and r["rag"]["n_searches"] == 0
+               and r["rag"]["ranked"] is False for r in results)
+
+
+def test_full_text_rag_prompts_hold_the_whole_text_then_the_retrieved_chunks(make_tester, sent, fake_embedder, tmp_path):
+    make_tester(str(tmp_path / "full")).evaluate()
+    full_prompts = [request["messages"][-1]["content"] for request in sent]
+    results = make_tester(str(tmp_path / "rag"), rag=dataclasses.replace(SMALL_RAG, full_text=True)).evaluate()
+    prompts = [request["messages"][-1]["content"] for request in sent[3:]]
+    assert len(prompts) == 3
+    for full, prompt in zip(full_prompts, prompts):
+        text = full.removesuffix("\n\nQuestion: Which character has been to Helsinki?")
+        before, after = prompt.split(FULL_TEXT_PASSAGES_HEADER)
+        assert before == text   # the whole haystack, as in full context
+        assert "Kiasma" in after and len(after) < 200 and after.endswith("Question: Which character has been to Helsinki?")
+    assert all(len(r["rag"]["retrieved"]) == 1 and "fallback" not in r["rag"] for r in results)
+    (result_file,) = (tmp_path / "rag").iterdir()
+    saved = json.loads(result_file.read_text())
+    assert saved["rag"]["full_text"] is True and saved["task_template"] == "{haystack}\n\nQuestion: {question}"
+
+
+def test_full_text_rag_that_retrieves_everything_sends_the_full_context_prompt(make_tester, sent, fake_embedder, tmp_path):
+    make_tester(str(tmp_path / "full")).evaluate()
+    results = make_tester(str(tmp_path / "rag"), rag=RAGConfig(full_text=True)).evaluate()   # one 1000-token chunk
+    assert len(sent) == 3 and all(r["request_cache_hit"] for r in results)
+    assert all(r["rag"]["fallback"] == "whole_text" for r in results)
+
+
+def test_full_text_search_mode_puts_the_whole_text_in_the_prompt_and_offers_the_tool(
+        make_tester, sent, fake_embedder, search_model, tmp_path):
+    model, bodies = search_model
+    make_tester(str(tmp_path / "full")).evaluate()
+    texts = [request["messages"][-1]["content"].removesuffix("\n\nQuestion: Which character has been to Helsinki?")
+             for request in sent]
+    rag = dataclasses.replace(SEARCH_RAG, full_text=True)
+    results = make_tester(str(tmp_path / "tool"), rag=rag, search_model=model).evaluate()
+    assert all(r["rag"]["n_searches"] == 1 and r["n_turns"] == 2 for r in results)
+    first_turns = [body["messages"] for body in bodies if not any(m["role"] == "tool" for m in body["messages"])]
+    assert sorted(m[1]["content"] for m in first_turns) == sorted(
+        FULL_TEXT_SEARCH_TASK_TEMPLATE.format(haystack=text, max_searches=10, question="Which character has been to Helsinki?")
+        for text in texts)
+    assert all(any(tool["function"]["name"] == "search" for tool in body["tools"]) for body in bodies)
+    (result_file,) = (tmp_path / "tool").iterdir()
+    saved = json.loads(result_file.read_text())
+    assert saved["task_template"] == FULL_TEXT_SEARCH_TASK_TEMPLATE and saved["rag"]["full_text"] is True
+
+
+def test_full_text_search_mode_can_answer_without_searching(make_tester, fake_embedder, tmp_path):
+    (tmp_path / "model_configs" / "fake.json").write_text(json.dumps(OPENROUTER_CONFIG))
+
+    async def handler(request):
+        return httpx.Response(200, json=completion("Yuki"))
+
+    model = build_search_model(OPENROUTER_CONFIG, RequestCache(str(tmp_path / "cache")),
+                               inner_transport=httpx.MockTransport(handler))
+    rag = dataclasses.replace(SEARCH_RAG, full_text=True)
+    results = make_tester(str(tmp_path / "run"), rag=rag, search_model=model).evaluate()
+    assert all(r["response"] == "Yuki" and r["n_turns"] == 1 and r["rag"]["n_searches"] == 0
+               and r["rag"]["needle_retrieved"] is False and "fallback" not in r["rag"] for r in results)
+
+
+def test_tests_run_concurrently_place_their_needles_as_sequential_ones(make_tester, sent, tmp_path):
+    def testers(run):
+        return [make_tester(str(tmp_path / run / str(seed)), seed=seed, test_name=f"t{seed}") for seed in (1, 2, 3)]
+
+    sequential = [t.evaluate() for t in testers("seq")]
+    n_sent = len(sent)
+    loop = asyncio.get_event_loop()
+    concurrent = loop.run_until_complete(asyncio.gather(*(t.evaluate_async() for t in testers("con"))))
+    key = lambda results: [(r["selected_character"], r["placement_metadata"]) for r in results]
+    assert [key(r) for r in concurrent] == [key(r) for r in sequential]
+    assert len(sent) == n_sent   # the concurrent run's requests were identical, so all came from the cache
+
+
+def test_inject_result_files_are_unchanged(make_tester, sent, fake_embedder, tmp_path):
+    make_tester(str(tmp_path / "run"), rag=SMALL_RAG).evaluate()
+    (result_file,) = (tmp_path / "run").iterdir()
+    saved = json.loads(result_file.read_text())
+    assert set(saved["rag"]) == {"chunk_size", "chunk_overlap", "top_k", "embedding_model", "method", "retriever",
+                                 "embedding_config"}
+    assert saved["task_template"] == "{haystack}\n\nQuestion: {question}"
+
+
+def test_search_mode_rejects_non_openrouter_models(make_tester, fake_embedder, tmp_path):
+    with pytest.raises(ValueError, match="OpenRouter"):
+        make_tester(str(tmp_path / "run"), rag=SEARCH_RAG)
+
+
+def test_rate_limited_search_episode_is_retried_with_a_fresh_session(make_tester, fake_embedder, monkeypatch, tmp_path):
+    monkeypatch.setattr(async_evaluate, "SEARCH_RETRY_WAIT", wait_none())   # the policy's 1-20 s wait, shortened
+    (tmp_path / "model_configs" / "fake.json").write_text(json.dumps(OPENROUTER_CONFIG))
+    statuses = []
+
+    async def handler(request):
+        body = json.loads(request.content)
+        await asyncio.sleep(0.01)
+        tool_messages = [m for m in body["messages"] if m["role"] == "tool"]
+        if tool_messages and 429 not in statuses:   # the first second turn is rate limited, once
+            statuses.append(429)
+            return httpx.Response(429, json={"error": {"message": "slow down", "code": 429}}, headers={"retry-after": "0"})
+        statuses.append(200)
+        return httpx.Response(200, json=completion(calls=["Kiasma"]) if not tool_messages else completion("Yuki"))
+
+    model = build_search_model(OPENROUTER_CONFIG, RequestCache(str(tmp_path / "cache")),
+                               inner_transport=httpx.MockTransport(handler))
+    results = make_tester(str(tmp_path / "run"), rag=SEARCH_RAG, search_model=model).evaluate()
+    assert statuses.count(429) == 1
+    assert [r["response"] for r in results] == ["Yuki"] * 3
+    # the retried episode's searches and budget start over: one search, as in the others
+    assert all(r["rag"]["n_searches"] == 1 and len(r["rag"]["searches"]) == 1 and r["n_turns"] == 2 for r in results)

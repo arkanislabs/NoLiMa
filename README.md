@@ -128,6 +128,7 @@ The needle set and haystack data will be downloaded to the `data` directory from
    cd evaluation/
    ./run_tests.sh
    ```
+   `run_tests.sh` passes `--concurrent_tests 8`: 8 tests run at once, each with all its depths at once. A test waits for its slowest request (in tool mode, its slowest episode of several turns), so one test at a time leaves the API mostly idle. Placements and requests are the same as with 1, the default.
 3. **Collect the results**
     - All outputs are automatically saved under the `parent_results_dir` of each run_config file: one file per test, haystack and context length, `<parent_results_dir>/<test>/<model>_book_<test>_<haystack>_CL<length>.json`.
     - Re-running a config overwrites these files. Requests already in the request cache (below) are not sent again, so re-running, or resuming an interrupted run, only pays for requests that aren't cached yet; a changed model config (e.g. `max_tokens`) runs the new settings. Two exceptions: with `use_request_cache: false` every request is sent again, and results produced before the request cache existed aren't in it, so re-running their config sends all of their requests again (use `test_names` / `haystack_files` to run only what is missing).
@@ -151,7 +152,7 @@ You can find various needle sets (e.g., CoT-style, multiple choice, direct, dist
 Adjust any paths or configurations as needed for your specific environment.
 
 #### RAG baseline
-A run config with a `rag:` block answers from the `top_k` most relevant chunks of the haystack instead of the whole haystack. Without the block, nothing changes. The block has four fields, shown here with their defaults:
+A run config with a `rag:` block answers from the `top_k` most relevant chunks of the haystack instead of the whole haystack. Without the block, nothing changes. The block has these fields, shown here with their defaults:
 
 ```yaml
 rag:
@@ -159,16 +160,24 @@ rag:
   chunk_overlap: 200      # tokens shared by neighbouring chunks
   top_k: 3                # chunks put in the prompt
   embedding_model: text_embedding_3_small_openrouter   # a config name in model_configs_dir
+  method: hybrid          # hybrid, bm25 or dense
+  mode: inject            # inject, or tool (the model searches the haystack)
+  max_searches: 10        # searches per question, used only in tool mode
+  full_text: false        # true: the prompt also has the whole haystack
 ```
 
 - Chunk sizes are counted in the generator model's tokens, the same unit as `context_length`.
-- Retrieval is hybrid: Reciprocal Rank Fusion (k = 60) of BM25 (vanilla Okapi, `k1 = 1.2`, `b = 0.75`, the non-negative Lucene IDF) and dense similarity with `text-embedding-3-small` through OpenRouter, pinned to the OpenAI provider. The method is fixed in `evaluation/rag.py`, not configurable. The retrieved chunks are joined in document order and put into the unchanged prompt template.
+- Retrieval is hybrid: Reciprocal Rank Fusion (k = 60) of BM25 (vanilla Okapi, `k1 = 1.2`, `b = 0.75`, the non-negative Lucene IDF) and dense similarity with `text-embedding-3-small` through OpenRouter, pinned to the OpenAI provider. The method is set with `method` (`hybrid` by default, also `bm25` or `dense`). The retrieved chunks are joined in document order and put into the unchanged prompt template.
 - Embeddings are cached in SQLite at `evaluation/results/embedding_cache/<model slug>.sqlite`, one file per embedding model. The key is the SHA-256 of the model, endpoint, provider pin and text. Delete a model's `.sqlite` file to embed again. Set `embedding_cache_dir` in the run config to use another folder.
 - OpenRouter reports the cost of embedding requests, so the end of a run prints the embedding tokens sent and their cost, apart from the generator's cost.
 - Lengths up to `chunk_size + (top_k - 1) * (chunk_size - chunk_overlap)` (2,600 tokens with the defaults, so 250 to 2K) fit in `top_k` chunks. Their prompt equals the full-context prompt, so the generations come from the request cache. Nothing is embedded either: when a request has no more chunks than `top_k`, every chunk is retrieved whatever the scores, so the embedding request is skipped (`rag.ranked` is false in the request log).
 - Result files record the retrieval settings under `rag`, including the method as `rag.retriever`. The report shows it on the RAG line and adds a Retrieval table per run: chunks per request, context tokens, how often the needle chunk is in the top `top_k` (hybrid, BM25 alone, dense alone), the score when it was and was not retrieved, and the embedding tokens and cost (embeddings sent when the result files were written; texts served from the embedding cache count 0). BM25 alone and dense alone break rank ties by chunk position, so when every BM25 score is 0, BM25 alone is a hit exactly when the needle is in the first `top_k` chunks, which is chance level over uniform depths.
 
 Configs for DeepSeek V4.1 Flash are in `evaluation/run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_c1000_k3_*.yaml`, and `smoke_test_rag_*` are small checks.
+
+`mode: tool` (default `inject`, which is everything above) lets the model search the haystack itself. The model gets one tool, `search(query)`, and runs in a Pydantic AI loop until it answers with text. Each search returns the `top_k` best chunks for the query, best first, each headed `[passage <chunk id>]`. It uses the same chunks and the same `method` (`hybrid` by default, also `bm25` or `dense`) as inject mode. The model can search at most `max_searches` times (default 10; the tool configs use 5). After that the tool is hidden and the model has to answer. The prompt is a search version of the NoLiMa prompt, since the book snippet is not in it. It is recorded as `task_template` in the result file. Tool mode needs an OpenRouter model config without `openai_thinking_model`. Every turn is a chat request, so the request cache works per turn, and a re-run sends nothing. A placement counts as "from the request cache" only when all its turns are. The result file keeps a log of the turns (tokens, cost and provider of each) and the searches under `rag.searches`. The report adds a Search tool table: searches per request, how often the model answered without searching, how often all `max_searches` were used, how often a search returned the needle chunk, and the score. Tool runs have their own results directory, so the report lists them next to full context and inject RAG. Configs are `nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_c1000_k1_*.yaml` and `smoke_test_rag_tool_*`. On the 32K smoke test an episode cost about $0.0011, which is about $8 per context length (7,540 episodes) at 32K. Shorter lengths cost less. That smoke test used `top_k: 3` and allowed 10 searches; the configs now allow 5, which at least halves the worst-case cost of an episode. When the haystack fits in `top_k` chunks, so a search could only return all of it, tool mode does what inject mode does: it gives the model the whole text in the test's own prompt, without the tool. That request equals full context and comes from its cache, and the result's `rag` says `"fallback": "whole_text"`. With `top_k: 1` that is 250 and 500. Before this, the 1K smoke test (with `top_k: 3`, where every search returned the whole text) had the model search 2 to 10 times, about 4.5 on average.
+
+`full_text: true` (default `false`) gives the model the whole haystack as well, so retrieval can only add to full context. In inject mode the prompt is the test's own template with the whole text and then the retrieved chunks in its `{haystack}` slot, after the line "The passages of the book snippet above that best match the question:". In tool mode the prompt is the NoLiMa prompt with the whole text, plus a note that the `search` tool is there and optional, so the model decides whether to search; the result file records it as `task_template`. Each turn of a tool episode sends the whole text again. When the haystack fits in `top_k` chunks, both modes send the plain full-context prompt, which comes from its cache (`"fallback": "whole_text"`). `full_text` is written to the result file's `rag` only when it is true, so earlier result files keep the same settings. In the Retrieval table, context tokens count only the retrieved chunks. Configs are `nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_full_tool_c1000_k1_*.yaml` (search tool, `top_k: 1`, up to 5 searches) and `..._rag_full_c1000_k3_*.yaml` (inject, `top_k: 3`), and `evaluation/run_tests.sh` lists both.
 
 ---
 

@@ -163,7 +163,11 @@ def current_cost(result: dict) -> Optional[float]:
     """
     Cost of a per-request result in the run that produced it: 0 when served from the cache, else what
     the API reported. None when the provider reports no cost, so an unknown spend never shows as $0.
+    A multi-turn result (`turns`) costs the sum over its turns that were not cache hits.
     """
+    if "turns" in result:
+        costs = [turn.get("cost") for turn in result["turns"] if not turn.get("request_cache_hit")]
+        return None if any(c is None for c in costs) else sum(costs)
     cost = result.get("cost")
     if result.get("request_cache_hit") and cost is not None:
         return 0.0
