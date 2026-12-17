@@ -210,9 +210,12 @@ class NoLiMa_Tester:
         self.eval_name = result_file_name(model_name, test_name, haystack_path, context_length)
 
     
-    def _logged_task_template(self) -> str:
-        """The template of the prompts this test sends (tool mode's own, unless the haystack fits in top_k chunks)."""
+    def _logged_task_template(self, results: list[dict]) -> str:
+        """The template of the prompts this test sent: tool mode's own, unless every request fell back to the whole
+        text, which is sent in the test's task_template."""
         if self.rag is None or self.rag.mode != "tool":
+            return self.task_template
+        if results and all((res.get("rag") or {}).get("fallback") == "whole_text" for res in results):
             return self.task_template
         return search_task_template(self.rag)
 
@@ -303,7 +306,7 @@ class NoLiMa_Tester:
             "gold_answers": self.gold_answers,
             "system_prompt": self.api_connector.SYSTEM_PROMPT if self.use_default_system_prompt else self.system_prompt,
             "use_default_system_prompt": self.use_default_system_prompt,
-            "task_template": self._logged_task_template(),
+            "task_template": None,   # set once the results show which prompt was sent
             "haystack_path": self.haystack_path,
             "haystack_hash": self.haystack.get_hash(),
             "context_length": self.context_length,
@@ -407,6 +410,8 @@ class NoLiMa_Tester:
             for k, v in responses[i].items():
                 outputs["results"][i][k] = v
             
+        outputs["task_template"] = self._logged_task_template(outputs["results"])
+
         # One file per model, test, haystack and context length; written atomically so a crash keeps the previous version
         if os.path.exists(results_path):
             changed = changed_settings(results_path, outputs)

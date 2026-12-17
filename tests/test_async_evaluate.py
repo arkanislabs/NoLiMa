@@ -390,6 +390,18 @@ def test_configured_search_template_is_not_used_when_the_haystack_fits_in_top_k(
     assert not any("Hint" in request["messages"][-1]["content"] for request in sent)
 
 
+def test_tool_mode_fallback_sends_and_logs_the_runs_own_task_template(
+        make_tester, sent, fake_embedder, search_model, tmp_path):
+    # When the haystack fits in top_k chunks, the run's task_template is sent, so it is the one the file must show
+    model, bodies = search_model
+    hinted = "{haystack}\n\nHint: look closer.\n\nQuestion: {question}"
+    make_tester(str(tmp_path / "full"), task_template=hinted).evaluate()
+    rag = RAGConfig(mode="tool", top_k=3, search_task_template=CUSTOM_SEARCH_TEMPLATE)   # the haystack is one chunk
+    results = make_tester(str(tmp_path / "tool"), task_template=hinted, rag=rag, search_model=model).evaluate()
+    assert bodies == [] and len(sent) == 3 and all(r["request_cache_hit"] for r in results)
+    (result_file,) = (tmp_path / "tool").iterdir()
+    assert json.loads(result_file.read_text())["task_template"] == hinted
+
 def test_full_text_rag_prompts_hold_the_whole_text_then_the_retrieved_chunks(make_tester, sent, fake_embedder, tmp_path):
     make_tester(str(tmp_path / "full")).evaluate()
     full_prompts = [request["messages"][-1]["content"] for request in sent]
