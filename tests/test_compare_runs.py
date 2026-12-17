@@ -70,3 +70,20 @@ def test_table_has_a_pooled_row_over_the_chosen_lengths(tmp_path):
     table = format_table(compare(str(tmp_path / "base"), str(tmp_path / "new")), pool=[1000])
     assert "| 1K | 10 | 0.0 | 100.0 | +100.0 | 10 | 0 | 0.002 |" in table
     assert "| Pooled 1K | 10 | 0.0 | 100.0 | +100.0 | 10 | 0 | 0.002 |" in table
+
+
+def test_file_level_sign_test_counts_each_result_file_once(tmp_path):
+    # Requests of one file share the test and haystack, so they are not independent: one file with 10 gains
+    # is one better file, not 10 independent wins
+    write_result(tmp_path / "base", [0] * 10, haystack="rand_book_1")
+    write_result(tmp_path / "new", [1] * 10, haystack="rand_book_1")
+    write_result(tmp_path / "base", [1, 1, 0], haystack="rand_book_2")
+    write_result(tmp_path / "new", [0, 0, 1], haystack="rand_book_2")
+    write_result(tmp_path / "base", [1, 0], haystack="rand_book_3")
+    write_result(tmp_path / "new", [0, 1], haystack="rand_book_3")
+    rows = compare(str(tmp_path / "base"), str(tmp_path / "new"))
+    row = rows[1000]
+    assert row["gained"] == 12 and row["lost"] == 3
+    assert row["files_better"] == 1 and row["files_worse"] == 1
+    assert row["file_p"] == 1.0
+    assert "| 12 | 3 | 0.035 | 1 / 1 (1.000) |" in format_table(rows)
