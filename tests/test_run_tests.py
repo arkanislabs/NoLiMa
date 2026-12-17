@@ -1,4 +1,4 @@
-from run_tests import EmbeddingTally, RunTally
+from run_tests import DEFAULT_TASK_TEMPLATE, EmbeddingTally, RunTally, task_template_for
 
 
 def log(tokens, hits, cost, sent=1, ranked=True):
@@ -46,3 +46,16 @@ def test_run_tally_counts_whole_text_requests_apart_from_episodes():
     tally.add({"turns": [{"cost": 0.002, "request_cache_hit": False}], "request_cache_hit": False,
                "rag": {"n_searches": 2, "needle_retrieved": False}})
     assert tally.postfix() == "spent $0.0020 | cached 1/2 | searches 2.0/ep, needle found 0% | whole text 1"
+
+
+NEEDLE_SET_TEMPLATE = "Needle set prompt:\n\n{haystack}\n\nQuestion: {question}"
+RUN_CONFIG_TEMPLATE = "Run config prompt:\n\n{haystack}\n\nHint: look closer.\n\nQuestion: {question}"
+
+
+def test_run_config_task_template_overrides_the_needle_set():
+    assert task_template_for({"task_template": NEEDLE_SET_TEMPLATE}, RUN_CONFIG_TEMPLATE) == RUN_CONFIG_TEMPLATE
+
+
+def test_needle_set_task_template_is_used_without_a_run_config_one():
+    assert task_template_for({"task_template": NEEDLE_SET_TEMPLATE}, None) == NEEDLE_SET_TEMPLATE
+    assert task_template_for({}, None) == DEFAULT_TASK_TEMPLATE
