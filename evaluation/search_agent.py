@@ -29,6 +29,13 @@ SEARCH_BUDGET_SPENT = "No searches left. Answer the question with what you have 
 PASSAGE_SEPARATOR = "\n\n"
 
 
+def search_task_template(config: RAGConfig) -> str:
+    """The prompt template of a tool-mode episode: the config's own, or the built-in one for its `full_text`."""
+    if config.search_task_template is not None:
+        return config.search_task_template
+    return FULL_TEXT_SEARCH_TASK_TEMPLATE if config.full_text else SEARCH_TASK_TEMPLATE
+
+
 class SearchSession:
     def __init__(self, index: ChunkIndex, needle: str, config: RAGConfig, embed: Optional[Callable]):
         self.index = index

@@ -8,9 +8,9 @@ from pydantic_ai.exceptions import ModelAPIError
 
 from rag import RAGConfig, build_index
 from request_cache import RequestCache
-from search_agent import (EMPTY_QUERY_RESULT, PASSAGE_SEPARATOR, SEARCH_BUDGET_SPENT, SEARCH_TASK_TEMPLATE,
-                          SearchSession, build_search_agent, build_search_model, run_search_episode,
-                          search_model_settings)
+from search_agent import (EMPTY_QUERY_RESULT, FULL_TEXT_SEARCH_TASK_TEMPLATE, PASSAGE_SEPARATOR, SEARCH_BUDGET_SPENT,
+                          SEARCH_TASK_TEMPLATE, SearchSession, build_search_agent, build_search_model,
+                          run_search_episode, search_model_settings, search_task_template)
 from test_rag import CONFIG, FILLER, NEEDLE, decode, encode, keyword_embed
 
 TEXT = FILLER + NEEDLE + "\n" + FILLER
@@ -260,3 +260,9 @@ def test_episode_logs_the_turn_of_each_search(scripted_model):
     result, session = run_episode(model)
     assert result["response"] == "Yuki"
     assert [(s["query"], s["turn"]) for s in session.log()["searches"]] == [("a", 1), ("b", 1), ("Helsinki", 2)]
+
+
+def test_search_task_template_defaults_to_the_built_in_prompts():
+    assert search_task_template(RAGConfig(mode="tool")) is SEARCH_TASK_TEMPLATE
+    assert search_task_template(RAGConfig(mode="tool", full_text=True)) is FULL_TEXT_SEARCH_TASK_TEMPLATE
+    assert search_task_template(RAGConfig(mode="tool", search_task_template="Q: {question}")) == "Q: {question}"
