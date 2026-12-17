@@ -462,6 +462,8 @@ def build_report(summaries: dict, models: dict, results_dirs: list) -> str:
                 settings += ["`mode` = `tool`", f"`max_searches` = {rag['max_searches']}"]
             if rag.get("full_text"):
                 settings.append("`full_text` = true (the whole text is in the prompt too)")
+            if rag.get("search_task_template"):
+                settings.append("`search_task_template` = custom (see `task_template`)")
             settings += [f"`{k}` = {rag[k]}" for k in ("chunk_size", "chunk_overlap", "top_k")]
             settings.append(f"`embedding_model` = `{rag['embedding_model']}`" if rag["embedding_model"] else "`embedding_model` = none")
             settings.append("`retriever` = `" + ", ".join(f"{k}={v}" for k, v in rag["retriever"].items()) + "`")

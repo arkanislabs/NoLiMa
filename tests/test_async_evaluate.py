@@ -364,6 +364,32 @@ def test_search_mode_gives_a_haystack_that_fits_in_top_k_the_whole_text_like_inj
                and r["rag"]["ranked"] is False for r in results)
 
 
+CUSTOM_SEARCH_TEMPLATE = "Search up to {max_searches} times. Hint: think of linked concepts.\n\nQuestion: {question}"
+
+
+def test_search_mode_sends_and_logs_a_configured_template(make_tester, fake_embedder, search_model, tmp_path):
+    model, bodies = search_model
+    rag = dataclasses.replace(SEARCH_RAG, search_task_template=CUSTOM_SEARCH_TEMPLATE)
+    make_tester(str(tmp_path / "run"), rag=rag, search_model=model).evaluate()
+    first_turns = [body["messages"] for body in bodies if not any(m["role"] == "tool" for m in body["messages"])]
+    assert first_turns and all(m[1]["content"] == CUSTOM_SEARCH_TEMPLATE.format(
+        max_searches=10, question="Which character has been to Helsinki?") for m in first_turns)
+    (result_file,) = (tmp_path / "run").iterdir()
+    saved = json.loads(result_file.read_text())
+    assert saved["task_template"] == CUSTOM_SEARCH_TEMPLATE
+    assert saved["rag"]["search_task_template"] == CUSTOM_SEARCH_TEMPLATE
+
+
+def test_configured_search_template_is_not_used_when_the_haystack_fits_in_top_k(
+        make_tester, sent, fake_embedder, search_model, tmp_path):
+    model, bodies = search_model
+    make_tester(str(tmp_path / "full")).evaluate()
+    rag = RAGConfig(mode="tool", top_k=3, search_task_template=CUSTOM_SEARCH_TEMPLATE)   # the haystack is one chunk
+    results = make_tester(str(tmp_path / "tool"), rag=rag, search_model=model).evaluate()
+    assert bodies == [] and len(sent) == 3 and all(r["request_cache_hit"] for r in results)   # the full-context requests
+    assert not any("Hint" in request["messages"][-1]["content"] for request in sent)
+
+
 def test_full_text_rag_prompts_hold_the_whole_text_then_the_retrieved_chunks(make_tester, sent, fake_embedder, tmp_path):
     make_tester(str(tmp_path / "full")).evaluate()
     full_prompts = [request["messages"][-1]["content"] for request in sent]

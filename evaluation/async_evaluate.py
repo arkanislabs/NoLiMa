@@ -23,8 +23,8 @@ from jsonargparse import ArgumentParser, ActionConfigFile
 from data.book_haystack import BookHaystack
 from embeddings import DEFAULT_EMBEDDING_CACHE_DIR, Embedder, load_embedder
 from rag import FULL_TEXT_PASSAGES_HEADER, RAGConfig, RETRIEVERS, build_index, retrieve_context
-from search_agent import (FULL_TEXT_SEARCH_TASK_TEMPLATE, SEARCH_TASK_TEMPLATE, OpenRouterModel, SearchSession, build_search_agent, build_search_model,
-                          run_search_episode, search_model_settings)
+from search_agent import (OpenRouterModel, SearchSession, build_search_agent, build_search_model,
+                          run_search_episode, search_model_settings, search_task_template)
 from pydantic_ai.exceptions import ModelHTTPError, ModelRateLimitError   # after search_agent, which hides its banner
 
 
@@ -214,7 +214,7 @@ class NoLiMa_Tester:
         """The template of the prompts this test sends (tool mode's own, unless the haystack fits in top_k chunks)."""
         if self.rag is None or self.rag.mode != "tool":
             return self.task_template
-        return FULL_TEXT_SEARCH_TASK_TEMPLATE if self.rag.full_text else SEARCH_TASK_TEMPLATE
+        return search_task_template(self.rag)
 
     def _evaluate_response(self, response: str, gold_answers = None) -> int:
         if gold_answers is None:
@@ -261,11 +261,9 @@ class NoLiMa_Tester:
             # model the whole text in the test's own prompt: the request equals full context, and comes from its cache.
             response = await self._generate_with_rag(text, question, needle)
             return {**response, "rag": {**response["rag"], **WHOLE_TEXT_FALLBACK}}
-        if self.rag.full_text:
-            user_prompt = FULL_TEXT_SEARCH_TASK_TEMPLATE.format(haystack=text, max_searches=self.rag.max_searches,
-                                                                question=question)
-        else:
-            user_prompt = SEARCH_TASK_TEMPLATE.format(max_searches=self.rag.max_searches, question=question)
+        haystack = {"haystack": text} if self.rag.full_text else {}
+        user_prompt = search_task_template(self.rag).format(max_searches=self.rag.max_searches, question=question,
+                                                             **haystack)
         async for attempt in AsyncRetrying(reraise=True, wait=SEARCH_RETRY_WAIT, stop=SEARCH_RETRY_STOP,
                                            retry=retry_if_exception(_is_rate_limited)):
             with attempt:

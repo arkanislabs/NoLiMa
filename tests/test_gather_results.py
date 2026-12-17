@@ -179,6 +179,14 @@ def test_report_shows_full_text_runs():
     assert "`max_searches` = 10, `full_text` = true (the whole text is in the prompt too), `chunk_size` = 1000" in report
 
 
+def test_report_shows_a_configured_search_template():
+    data = search_data()
+    data["rag"]["search_task_template"] = "Q: {question}"
+    loaded = [("x.json", data)]
+    report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
+    assert "`max_searches` = 10, `search_task_template` = custom (see `task_template`), `chunk_size` = 1000" in report
+
+
 def test_whole_text_requests_are_left_out_of_the_search_columns():
     data = search_data()
     whole = data["results"][1]
