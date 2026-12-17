@@ -1,0 +1,30 @@
+import glob
+import os
+
+import pytest
+import yaml
+
+from search_agent import SEARCH_TASK_TEMPLATE
+
+CONFIG_DIR = os.path.join(os.path.dirname(__file__), "..", "evaluation", "run_config")
+HINT = "Hint: the answer might be stated indirectly, look for synonyms or linked concepts."
+HINT_CONFIGS = sorted(glob.glob(os.path.join(CONFIG_DIR, "*_rag_tool_hint_c1000_k1_*.yaml")))
+
+
+def test_there_is_a_hint_config_for_every_length():
+    lengths = [os.path.basename(path).rsplit("_", 1)[1] for path in HINT_CONFIGS]
+    assert sorted(lengths) == sorted(f"{n}.yaml" for n in ("250", "500", "1K", "2K", "4K", "8K", "16K", "32K"))
+
+
+@pytest.mark.parametrize("path", HINT_CONFIGS, ids=os.path.basename)
+def test_hint_configs_differ_from_the_memory_tool_only_by_the_hint(path):
+    with open(path) as f:
+        config = yaml.safe_load(f)
+    with open(path.replace("_rag_tool_hint_", "_rag_tool_")) as f:
+        base = yaml.safe_load(f)
+    template = config["rag"].pop("search_task_template")
+    assert template.count(HINT) == 1
+    assert template.replace(HINT + "\n\n", "", 1) == SEARCH_TASK_TEMPLATE
+    assert "up to {max_searches} searches.\n\n" + HINT + "\n\nUse the information in the passages" in template
+    assert config.pop("parent_results_dir") == base.pop("parent_results_dir").replace("_rag_tool_", "_rag_tool_hint_")
+    assert config == base
