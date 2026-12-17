@@ -8,6 +8,13 @@ from search_agent import FULL_TEXT_SEARCH_TASK_TEMPLATE, SEARCH_TASK_TEMPLATE
 
 CONFIG_DIR = os.path.join(os.path.dirname(__file__), "..", "evaluation", "run_config")
 HINT = "Hint: the answer might be stated indirectly, look for synonyms or linked concepts."
+
+def full_context_hint_template() -> str:
+    """The full context + hint prompt, which the memory tool hint runs also fall back to."""
+    with open(os.path.join(CONFIG_DIR, "nolima_deepseek_v4.1_flash_1017_nothink_openrouter_hint_4K.yaml")) as f:
+        return yaml.safe_load(f)["task_template"]
+
+
 HINT_CONFIGS = sorted(glob.glob(os.path.join(CONFIG_DIR, "*_rag_tool_hint_c1000_k1_*.yaml")))
 FULL_HINT_CONFIGS = sorted(glob.glob(os.path.join(CONFIG_DIR, "*_rag_full_tool_hint_c1000_k1_*.yaml")))
 
@@ -23,6 +30,7 @@ def test_hint_configs_differ_from_the_memory_tool_only_by_the_hint(path):
         config = yaml.safe_load(f)
     with open(path.replace("_rag_tool_hint_", "_rag_tool_")) as f:
         base = yaml.safe_load(f)
+    assert config.pop("task_template") == full_context_hint_template()   # the fallback at 250/500
     template = config["rag"].pop("search_task_template")
     assert template.count(HINT) == 1
     assert template.replace(HINT + "\n\n", "", 1) == SEARCH_TASK_TEMPLATE
@@ -42,6 +50,7 @@ def test_full_context_hint_configs_differ_from_full_context_memory_tool_only_by_
         config = yaml.safe_load(f)
     with open(path.replace("_rag_full_tool_hint_", "_rag_full_tool_")) as f:
         base = yaml.safe_load(f)
+    assert config.pop("task_template") == full_context_hint_template()   # the fallback at 250/500
     template = config["rag"].pop("search_task_template")
     assert template.count(HINT) == 1
     assert template.replace(HINT + "\n\n", "", 1) == FULL_TEXT_SEARCH_TASK_TEMPLATE
