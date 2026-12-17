@@ -29,60 +29,31 @@ Notes:
 
 ## 2026-12-17: A hand-written hint for the memory tool and for full context
 
-**Research question:** Does a one-line hint that the answer may be stated indirectly help the memory tool, either on its own or next to the full context? And does it help plain full context?
+**Research question:** Does adding a hint to the prompt improve the results? The hint is one paragraph: "Hint: the answer might be stated indirectly, look for synonyms or linked concepts." We added it to three setups: the memory tool, full context + memory tool, and plain full context.
 
-**Short answer:** Yes in all three setups, by 1.5-4 points from 1K on. **Full context + hint is the best setup so far:** +2.8 to +4.1 points over full context at 2K-8K, and 88.4 at 8K.
+**Short answer:** Yes, it helps in all three setups, by up to 4.1 points.
 
-**TL;DR:** **Full context + hint** adds the hint to the plain NoLiMa prompt, with no tool. It gains nothing at 250, and the gain then grows with length: +0.9 at 500, +1.9 at 1K, +2.8 at 2K, +4.1 at 4K and +3.4 at 8K. From 1K on it holds when each result file counts once. From 250 to 8K it loses 7.0 points, against 10.6 for full context. It also beats full context + memory tool + hint by 1.9-3.2 points at 2K-8K: the unused tool and its prompt cost accuracy. For the memory tool runs, we added one paragraph to the memory tool's prompt: "Hint: the answer might be stated indirectly, look for synonyms or linked concepts." The hint is generic on purpose: it names no kind of link (place, food, artwork). Everything else is the same as the 2026-11-30 runs, so from 1K on each request can be paired with its counterpart there. At 250 and 500, where the haystack fits in one chunk, the hint runs fall back to full context + hint. **Memory tool + hint** gains 1.9-3.2 points over the memory tool. The gain holds at each length when each result file counts once (sign test p < 0.001). The gain comes from finding the needle more often (needle found +1.4 to +2.5 points). Once the needle is found, the model answers about as well as without the hint. The memory tool still falls short of RAG top 3 (2026-11-30 entry) from 2K on. **Full context + memory tool + hint** gains 1.5-3.0 points while still almost never searching, so here the hint works as an instruction, not through the tool. The gain holds at 1K, 4K and 8K when each result file counts once, but not clearly at 2K (p = 0.08). Its effective length grows from 4K to 8K. It scores at or above plain full context from 1K to 8K, but the lead holds only at 1K and 4K: at 2K and 8K (+0.2 points) it is within noise. We stopped at 8K to keep the cost down.
+**TL;DR:** The hint is generic: it names no kind of link. Everything else matches the runs without it (2026-11-24 and 2026-11-30), so requests are paired. Runs stop at 8K to save cost.
 
-### The memory tool with and without the hint
+- **Full context + hint** is the best setup so far: +1.9 to +4.1 points over full context from 1K to 8K, and 88.4 at 8K. No gain at 250.
+- **Memory tool + hint:** +1.9 to +3.2 points, because it finds the needle more often. Still below RAG top 3 from 2K on.
+- **Full context + memory tool + hint:** +1.5 to +3.0 points, while almost never searching: the hint works as an instruction. Full context + hint still beats it at 4K and 8K.
+- At 250 and 500 the memory tool runs fall back to full context + hint, so all three hint runs score the same there.
 
-| Run | Full context | RAG | How RAG is used | Effective length | Base score (×0.85: Thr.) | 250 | 500 | 1K | 2K | 4K | 8K | 16K | 32K | Cost, 250-8K |
-|:---|:---:|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Full context (2026-11-24) | ✓ | – | – | 8K | 97.1 (82.5) | <ins>95.6</ins> | <ins>94.9</ins> | <ins>93.9</ins> | <ins>93.2</ins> | <ins>89.6</ins> | <ins>85.0</ins> | 80.2 | 74.4 | \$3.96 |
-| Memory tool (2026-11-30) | – | ✓ | memory tool: 1 chunk per call, up to 5 calls | 1K | 97.8 (83.2) | <ins>95.6</ins> | <ins>94.9</ins> | <ins>93.3</ins> | 80.2 | 68.5 | 52.5 | *38.0* | – | \$11.28 |
-| **Memory tool + hint** | – | ✓ | the same, with the hint in the prompt | 1K | 98.3 (83.5) | <ins>95.4</ins> | <ins>95.7</ins> | <ins>95.5</ins> | 83.5 | 71.1 | 54.4 | – | – | \$11.63 |
-| Full context + memory tool (2026-11-30) | ✓ | ✓ | memory tool: 1 chunk per call, up to 5 calls | 4K | 97.4 (82.8) | <ins>95.6</ins> | <ins>94.9</ins> | <ins>94.0</ins> | <ins>92.6</ins> | <ins>88.0</ins> | 82.1 | 76.1 | – | \$3.30 |
-| **Full context + memory tool + hint** | ✓ | ✓ | the same, with the hint in the prompt | 8K | 97.4 (82.8) | <ins>95.4</ins> | <ins>95.7</ins> | <ins>95.5</ins> | <ins>94.1</ins> | <ins>90.9</ins> | <ins>85.2</ins> | – | – | \$3.11 |
-| **Full context + hint** | ✓ | – | – | 8K | 97.0 (82.5) | <ins>95.4</ins> | <ins>95.7</ins> | <ins>95.8</ins> | <ins>96.0</ins> | <ins>93.8</ins> | <ins>88.4</ins> | – | – | \$2.87 |
+### Runs with and without the hint
+
+| Run | Full context | RAG | Hint | How RAG is used | Effective length | Base score (×0.85: Thr.) | 250 | 500 | 1K | 2K | 4K | 8K | 16K | 32K | Cost, 250-8K |
+|:---|:---:|:---:|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Full context (2026-11-24) | ✓ | – | – | – | 8K | 97.1 (82.5) | <ins>95.6</ins> | <ins>94.9</ins> | <ins>93.9</ins> | <ins>93.2</ins> | <ins>89.6</ins> | <ins>85.0</ins> | 80.2 | 74.4 | \$3.96 |
+| **Full context + hint** | ✓ | – | ✓ | – | 8K | 97.0 (82.5) | <ins>95.4</ins> | <ins>95.7</ins> | <ins>95.8</ins> | <ins>96.0</ins> | <ins>93.8</ins> | <ins>88.4</ins> | – | – | \$2.87 |
+| Memory tool (2026-11-30) | – | ✓ | – | memory tool: 1 chunk per call, up to 5 calls | 1K | 97.8 (83.2) | <ins>95.6</ins> | <ins>94.9</ins> | <ins>93.3</ins> | 80.2 | 68.5 | 52.5 | *38.0* | – | \$11.28 |
+| **Memory tool + hint** | – | ✓ | ✓ | memory tool: 1 chunk per call, up to 5 calls | 1K | 98.3 (83.5) | <ins>95.4</ins> | <ins>95.7</ins> | <ins>95.5</ins> | 83.5 | 71.1 | 54.4 | – | – | \$11.63 |
+| Full context + memory tool (2026-11-30) | ✓ | ✓ | – | memory tool: 1 chunk per call, up to 5 calls | 4K | 97.4 (82.8) | <ins>95.6</ins> | <ins>94.9</ins> | <ins>94.0</ins> | <ins>92.6</ins> | <ins>88.0</ins> | 82.1 | 76.1 | – | \$3.30 |
+| **Full context + memory tool + hint** | ✓ | ✓ | ✓ | memory tool: 1 chunk per call, up to 5 calls | 8K | 97.4 (82.8) | <ins>95.4</ins> | <ins>95.7</ins> | <ins>95.5</ins> | <ins>94.1</ins> | <ins>90.9</ins> | <ins>85.2</ins> | – | – | \$3.11 |
 
 **Full context fallback:** at 250 and 500 the haystack fits in the 1 chunk a search returns, so a memory tool run gets the whole haystack in its `task_template` instead. The runs without the hint fall back to plain full context, and the hint runs to **full context + hint**: their 250 and 500 requests are those of the full context + hint run, answered from the request cache. So every hint row has the hint at every length, and every row without it has none. From 1K on, the memory tool runs use the tool.
 
 Memory tool + hint misses the 2K threshold by 0.04 points (83.49 vs 83.52), so its effective length stays 1K.
-
-### Gained and lost requests
-
-Each request of a hint run is paired with the same request (same haystack, test and depth) of the run without the hint. **Gained:** wrong without the hint, right with it. **Lost:** the reverse. **p (requests):** McNemar's exact two-sided test on gained vs lost. It treats the 7,540 requests as independent, but they are 290 result files (test × haystack) of 26 depths each, and requests of one file share a lot. So it overstates significance. **Files better / worse (p):** the number of result files whose score went up or down with the hint, and an exact two-sided sign test on those. This is the more cautious test. Each length has 7,540 pairs and no unpaired requests. From `evaluation/compare_runs.py`.
-
-| Comparison | Length | Without hint | With hint | Δ points | Gained | Lost | p (requests) | Files better / worse (p) |
-|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Memory tool | 1K | 93.3 | 95.5 | +2.2 | 278 | 115 | <0.001 | 85 / 34 (<0.001) |
-| | 2K | 80.2 | 83.5 | +3.2 | 439 | 194 | <0.001 | 133 / 55 (<0.001) |
-| | 4K | 68.5 | 71.1 | +2.6 | 537 | 342 | <0.001 | 144 / 80 (<0.001) |
-| | 8K | 52.5 | 54.4 | +1.9 | 567 | 422 | <0.001 | 138 / 87 (<0.001) |
-| Full context + memory tool | 1K | 94.0 | 95.5 | +1.5 | 181 | 69 | <0.001 | 57 / 19 (<0.001) |
-| | 2K | 92.6 | 94.1 | +1.5 | 186 | 71 | <0.001 | 57 / 39 (0.082) |
-| | 4K | 88.0 | 90.9 | +2.9 | 298 | 82 | <0.001 | 80 / 19 (<0.001) |
-| | 8K | 82.1 | 85.2 | +3.0 | 350 | 121 | <0.001 | 94 / 39 (<0.001) |
-
-The hint loses a sizeable share of requests too, more so for the memory tool alone (342 lost against 537 gained at 4K). It changes which requests succeed, not only how many.
-
-**Full context + hint against plain full context** (same pairing):
-
-| Length | Full context | Full context + hint | Δ points | Gained | Lost | p (requests) | Files better / worse (p) |
-|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| 250 | 95.6 | 95.4 | −0.2 | 114 | 130 | 0.337 | 31 / 41 (0.289) |
-| 500 | 94.9 | 95.7 | +0.9 | 177 | 112 | <0.001 | 45 / 31 (0.135) |
-| 1K | 93.9 | 95.8 | +1.9 | 209 | 66 | <0.001 | 55 / 26 (0.002) |
-| 2K | 93.2 | 96.0 | +2.8 | 272 | 59 | <0.001 | 65 / 28 (<0.001) |
-| 4K | 89.6 | 93.8 | +4.1 | 373 | 63 | <0.001 | 82 / 19 (<0.001) |
-| 8K | 85.0 | 88.4 | +3.4 | 353 | 97 | <0.001 | 94 / 27 (<0.001) |
-
-Unlike the memory tool runs, full context + hint loses few requests: from 2K on, 59-97 lost against 272-373 gained, about one for every 3.5-6.
-
-**Full context + hint against full context + memory tool + hint:** +0.3 points at 1K (39 / 39 files, p = 1.0), +1.9 at 2K (60 / 40, p = 0.057), +2.9 at 4K (77 / 38, p < 0.001) and +3.2 at 8K (97 / 48, p < 0.001). The model almost never searches in the tool run, so the difference is the tool's prompt and the tool's presence. The 2026-11-30 entry found that this prompt makes the model answer "I don't have enough information" more often.
-
-**Full context + memory tool + hint against plain full context** (same pairing): +1.6 points at 1K (55 / 23 files better / worse, p < 0.001), +0.9 at 2K (58 / 48, p = 0.38), +1.2 at 4K (72 / 48, p = 0.035) and +0.2 at 8K (307 gained / 292 lost requests; 81 / 66 files, p = 0.25).
 
 ### Needle retrieved and searches
 
@@ -94,7 +65,7 @@ Each cell: share of requests where a search returned the needle's chunk (%) / av
 | Full context + memory tool | 0.2 → 0.1 / 0.00 → 0.00 | 0.1 → 0.1 / 0.00 → 0.00 | 0.1 → 0.2 / 0.00 → 0.01 | 0.3 → 0.5 / 0.01 → 0.02 |
 
 - **With the memory tool alone, the hint makes the model search a bit more and find the needle more often.** Once it is found, the share of right answers barely moves: 95.9 → 96.6% at 1K, 95.0 → 96.0% at 2K, 95.7 → 96.0% at 4K and 94.1 → 94.3% at 8K. When it is not found, no answer is right, with or without the hint. So nearly all of the gain is in retrieval.
-- **With full context, the model still ignores the tool.** The gain comes from reading the haystack with the hint in mind. That suggests the hint would help plain full context too, but we did not run that.
+- **With full context, the model still ignores the tool.** The gain comes from reading the haystack with the hint in mind, as in full context + hint, which gains more (see above).
 
 ### Examples of searches
 
@@ -123,7 +94,7 @@ From the memory tool runs at 8K. The question asks about a place, and the needle
 - **Model / provider:** the same as the 2026-11-30 entry: `deepseek/deepseek-v4.1-flash-1017` via OpenRouter, restricted to Cloudflare, reasoning off; embeddings `openai/text-embedding-3-small`.
 - **Config:** the 2026-11-30 memory tool configs with the hint added: the built-in prompt with the paragraph `Hint: the answer might be stated indirectly, look for synonyms or linked concepts.` after the search instructions (after "…up to {max_searches} searches." and before "Use the information…"). The report shows `search_task_template = custom`, and the full prompt is in each result file's `task_template`. A 4K smoke test (52 requests, \$0.02) checked that the hint reached the requests. Both memory tool hint runs also set `task_template` to the full context + hint prompt, which they send at 250 and 500 (the fallback). Full context + hint: the full context configs with `task_template` set to the needle set's prompt (`DEFAULT_TASK_TEMPLATE`) with the hint as its own paragraph after the haystack, before "Use the information provided…", the same place as in full context + memory tool + hint. There is no fallback here, so the hint is sent at every length, 250 and 500 included. The paper's CoT needle set (`needle_set_w_CoT.json`) has a similar nudge ("some details may not be stated directly, and you may need to INFER the answer"), but together with a request for reasoning.
 - **Context lengths:** 250-8K, 7,540 requests each. We ran 250-4K first and continued only while the gain held: pooled over 2K-4K the gain had to be ≥ 1 point with p < 0.05 on the requests. All three runs passed (memory tool +2.9 points; full context + memory tool +2.2; full context + hint +3.5), and all would also pass the file-level test (277 / 135, 137 / 58 and 147 / 47 files, p < 0.001). 16K and 32K were skipped because of the budget. Before each length, a script checked that the key had at least twice the length's baseline cost plus \$0.50 left, and stopped the run if its cost went past 1.5× the baseline's. Neither check fired.
-- **Cost:** the reports price the runs at \$11.63 (memory tool + hint) and \$3.11 (full context + memory tool + hint), as if each run had been made alone. The requests actually sent cost \$8.43 and \$2.50. The rest came from the request cache: the 250-500 requests of the full context + hint run, and, for the memory tool, the first model turn, which holds no haystack and so is the same at every depth. Priced alone, memory tool + hint cost 2-9% more per length than the memory tool, as it searches more. Full context + memory tool + hint cost about the same as full context + memory tool. Full context + hint is priced at \$2.87 and cost \$2.71 (250-8K), (full context is priced at \$3.96 for the same lengths; we have not checked why the hint run is cheaper). The OpenRouter key had \$5.75 left after the runs.
+- **Cost:** the reports price the runs at \$11.63 (memory tool + hint) and \$3.11 (full context + memory tool + hint), as if each run had been made alone. The requests actually sent cost \$8.43 and \$2.50. The rest came from the request cache: the 250-500 requests of the full context + hint run, and, for the memory tool, the first model turn, which holds no haystack and so is the same at every depth. Priced alone, memory tool + hint cost 2-9% more per length than the memory tool, as it searches more. Full context + memory tool + hint cost about the same as full context + memory tool. Full context + hint is priced at \$2.87 and cost \$2.71 (250-8K). Full context is priced at \$3.96 for the same lengths; we have not checked why the hint run is cheaper. The OpenRouter key had \$5.75 left after the runs.
 - **Incidents:** the full context + memory tool + hint run at 4K stopped at 30% with a connection error (`ModelConnectionError`). The rerun took its finished requests from the request cache. The two memory tool runs went partly in parallel without hitting rate limits. The first full context + hint attempt at 250 sent no hint, because `run_tests.py` ignored the run config's `task_template`: all its requests came from the request cache (\$0). We fixed that (`e43a171`), deleted those results and reran. The memory tool hint runs first fell back to plain full context at 250 and 500. For a fair comparison we then gave them the full context + hint prompt as `task_template` (`96e2b74`) and reran 250 and 500: all requests came from the full context + hint run's cache (\$0), and the scores equal that run's (0 gained, 0 lost). Since `8b1dd07`, a result file whose requests all fell back logs the prompt actually sent, not the memory tool's.
 
 ## 2026-11-30: A memory tool for DeepSeek V4.1 Flash
