@@ -35,7 +35,7 @@ Notes:
 
 **TL;DR:** The hint is generic: it names no kind of link. Everything else matches the runs without it (2026-11-24 and 2026-11-30), so requests are paired. Runs stop at 8K to save cost.
 
-- **Full context + hint** is the best setup so far: +1.9 to +4.1 points over full context from 1K to 8K, and 88.4 at 8K. No gain at 250.
+- **Full context + hint** is the best setup so far: +1.9 to +4.1 points over full context from 1K to 8K, and 88.4 at 8K. No gain at 250. The hint probably makes the effective length longer too: 88.4 at 8K is well above the 82.5 threshold, and full context drops only to 80.2 at 16K, so a similar gain would put 16K above it. We did not have the budget to run 16K and check.
 - **Memory tool + hint:** +1.9 to +3.2 points, because it finds the needle more often. Still below RAG top 3 from 2K on.
 - **Full context + memory tool + hint:** +1.5 to +3.0 points, while almost never searching: the hint works as an instruction. Full context + hint still beats it at 4K and 8K.
 - At 250 and 500 the memory tool runs fall back to full context + hint, so all three hint runs score the same there.
