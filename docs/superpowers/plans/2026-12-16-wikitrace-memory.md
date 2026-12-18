@@ -80,7 +80,7 @@
 
 **Interfaces:**
 - Produces: `NoLiMa_Tester(..., depth_sample: Optional[int] = None, depth_sample_seed: int = 0)`.
-- Produces: `sampled_depth_indices(n_depths: int, n_keep: int, sample_seed: int, test_seed: int) -> set[int]`, using `np.random.default_rng([sample_seed, test_seed]).choice(n_depths, n_keep, replace=False)`.
+- Produces: `sampled_depth_indices(n_depths: int, n_keep: int, sample_seed: int, test_seed: int, test_name: str) -> set[int]`, using `np.random.default_rng([sample_seed, test_seed, zlib.crc32(test_name.encode("utf-8"))]).choice(n_depths, n_keep, replace=False)`.
 - `outputs["depth_sample"] = {"n": n, "seed": s}`, written only when set.
 - Config keys: `depth_sample`, `depth_sample_seed`.
 
@@ -212,7 +212,7 @@
   - the count of `finish_reason == "length"` at `max_tokens` 192 is no higher than the baseline's
 - [ ] **Step 4b: Name-leak check in `compare_runs.py`.** Add `memory_name_answers`: the number of wrong answers that name a character found in the fold's memory files but in none of the episode's retrieved passages. Test: `test_memory_name_answers_counts_names_seen_only_in_memory`.
 - [ ] **GATE B:** show the user the measured tokens and cost per episode. The deferred prompt-cost decision must be made before the pilot.
-- [ ] **Step 5: Pilot.** 4K sampled (1,885 episodes), then `compare_runs.py <baseline> <insights run> --lengths 4000`.
+- [ ] **Step 5: Pilot.** 4K sampled (2,030 episodes), then `compare_runs.py <baseline> <insights run> --lengths 4000`.
 - [ ] **GATE C:** the user reviews C's results.
 - [ ] **Step 6:** Commit: `Add setup C: WikiTrace insights in the memory tool's prompt`.
 

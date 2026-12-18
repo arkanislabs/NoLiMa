@@ -7,6 +7,7 @@
 
 import os
 import json
+import zlib
 import dataclasses
 from typing import Callable, Optional, Union
 from tqdm import tqdm
@@ -68,12 +69,13 @@ def changed_settings(existing_path: str, outputs: dict) -> list:
     return sorted(key for key in keys if existing.get(key) != new.get(key))
 
 
-def sampled_depth_indices(n_depths: int, n_keep: int, sample_seed: int, test_seed: int) -> set:
+def sampled_depth_indices(n_depths: int, n_keep: int, sample_seed: int, test_seed: int, test_name: str) -> set:
     """
     The depth indices a sampled run keeps. A private generator, so the global one that draws the characters
-    stays untouched; seeded with the test's seed too, so each test and haystack keeps different depths.
+    stays untouched; seeded with the test's seed and name too, so each test and haystack keeps different depths
+    (the seed alone is shared by the tests of a family on one haystack). crc32, not hash(), which varies between processes.
     """
-    return {int(i) for i in np.random.default_rng([sample_seed, test_seed]).choice(n_depths, n_keep, replace=False)}
+    return {int(i) for i in np.random.default_rng([sample_seed, test_seed, zlib.crc32(test_name.encode("utf-8"))]).choice(n_depths, n_keep, replace=False)}
 
 
 # The tool-mode fields of a request answered without the tool (the haystack fit in top_k chunks)
@@ -342,7 +344,7 @@ class NoLiMa_Tester:
         if self.depth_sample is not None:
             outputs["depth_sample"] = {"n": self.depth_sample, "seed": self.depth_sample_seed}
             kept_depths = sampled_depth_indices(self.document_depth_percent_intervals, self.depth_sample,
-                                                self.depth_sample_seed, self.seed)
+                                                self.depth_sample_seed, self.seed, self.test_name)
         if self.rag is not None:
             # RETRIEVERS is read here, not at import, so the file records the method that produced it
             outputs["rag"] = {**self.rag.logged(), "retriever": dict(RETRIEVERS[self.rag.method])}

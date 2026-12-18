@@ -8,7 +8,7 @@
 
 ## Stages
 1. **`evaluation/traces.py`:** `rebuild_trace(result_file, i)` puts each episode back together from the result file, the request cache and the haystack. It re-places the needle and re-chunks the haystack to restore each passage, checks every passage against the cache fingerprint, and stops on a mismatch.
-2. **Depth sampling:** a `depth_sample` config key. A seeded `default_rng([sample_seed, self.seed])` keeps 7 of the 26 depths per test and haystack. The check sits after the needle is placed and never touches numpy's global generator, so placements and cache hits stay the same.
+2. **Depth sampling:** a `depth_sample` config key. A seeded `default_rng([sample_seed, self.seed, zlib.crc32(test_name.encode("utf-8"))])` keeps 7 of the 26 depths per test and haystack. The check sits after the needle is placed and never touches numpy's global generator, so placements and cache hits stay the same.
 3. **`compare_runs.py` pairs by placement, not list position,** so a sampled run pairs with a full baseline.
 4. **`evaluation/build_memory.py`:** port WikiTrace's compiler prompts, insight format, file layout and 3-similar-runs choice, with Apache-2.0 notice and pinned commit. Calls go through our OpenRouter path and request cache. Output: `evaluation/results/memory/<name>/<held-out family>/{raw,compilation,insight}/` plus indexes. Rebuilt traces are written only to `raw/` of the runs compiled. A flag sets what the compiler sees: level 1 (raw trace) or level 2 (raw trace + correct/wrong label).
 5. **C:** add the lessons to the memory-tool prompt. The runner picks the memory from the test's family; the memory's name and fingerprint go into result files. Smoke test, then one sampled length → **review**.

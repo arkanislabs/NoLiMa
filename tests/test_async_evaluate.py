@@ -423,7 +423,7 @@ def test_sampled_run_keeps_the_full_runs_placements(make_tester, sent, tmp_path)
     settings = dict(document_depth_percent_intervals=5, seed=7, character_set=names)
     full = make_tester(str(tmp_path / "full"), **settings).evaluate()
     sampled = make_tester(str(tmp_path / "sampled"), depth_sample=2, depth_sample_seed=3, **settings).evaluate()
-    kept = sorted(sampled_depth_indices(5, 2, 3, 7))
+    kept = sorted(sampled_depth_indices(5, 2, 3, 7, "t"))
     assert kept != [0, 1]   # a prefix would hide draws shifted by skipping early
     assert len(sampled) == 2
     for result, index in zip(sampled, kept):
@@ -437,9 +437,19 @@ def test_sampled_run_sends_only_the_kept_requests(make_tester, sent, tmp_path):
 
 
 def test_sampled_depths_are_stable_and_differ_between_tests():
-    assert sampled_depth_indices(26, 7, 0, 42) == sampled_depth_indices(26, 7, 0, 42)
-    assert len(sampled_depth_indices(26, 7, 0, 42)) == 7
-    assert len({frozenset(sampled_depth_indices(26, 7, 0, seed)) for seed in range(42, 52)}) > 1
+    assert sampled_depth_indices(26, 7, 0, 42, "a") == sampled_depth_indices(26, 7, 0, 42, "a")
+    assert len(sampled_depth_indices(26, 7, 0, 42, "a")) == 7
+    assert len({frozenset(sampled_depth_indices(26, 7, 0, seed, "a")) for seed in range(42, 52)}) > 1
+
+
+def test_sampled_depths_differ_between_test_names_with_the_same_seed():
+    assert any(sampled_depth_indices(26, 7, sample_seed, 42, "0401Inv_T15_C02_onehop")
+               != sampled_depth_indices(26, 7, sample_seed, 42, "0401Inv_T15_C02_twohop") for sample_seed in range(10))
+
+
+def test_sampled_depths_are_pinned():
+    # Changing the formula changes every sampled run's depths, so it must not happen by accident
+    assert sampled_depth_indices(26, 7, 0, 42, "0401Inv_T15_C02_onehop") == {7, 13, 15, 18, 20, 21, 23}
 
 
 def test_sampling_is_recorded_only_when_set(make_tester, sent, tmp_path):
