@@ -10,8 +10,10 @@ needle's depth, so they are not independent: the file-level sign test counts the
 which is the more cautious of the two. The 95% CI of the accuracy difference is a bootstrap that resamples whole result
 files (test x haystack), so it respects that dependence; McNemar's p-value does not. Needle found and searches per request come from tool-mode RAG logs, when the run has them.
 Names seen only in memory counts, for a run with a memory, its wrong answers that name a character of the needle set which
-the fold's memory files (raw traces, compilations, insights) hold and none of the passages the episode's searches returned:
-a name the model can only have taken from the memory. It re-places the needle in the haystack and tokenizes it again, so it
+the memory text holds and none of the passages the episode's searches returned. That is evidence of a leak from the memory,
+not proof: the model can also guess a name. The memory text is what the model could read: in `insights` mode the memory
+block and the test's recommended runs (the raw traces and compilations are never shown to it), in `wikitrace` mode every
+file of the fold. It re-places the needle in the haystack and tokenizes it again, so it
 needs the repository root on PYTHONPATH and the haystack (`--haystack-dir`, else the result file's haystack_path, relative
 to evaluation/); runs without a memory, and runs without such an answer, load neither.
 
@@ -175,7 +177,7 @@ class _NameCheck:
 
     def __init__(self, haystack_dir: Optional[str]):
         self.haystack_dir = haystack_dir
-        self._memory_texts: dict[str, str] = {}
+        self._memory_texts: dict[tuple, str] = {}
         self._connectors: dict[str, object] = {}
         self._books: dict[str, object] = {}
 
@@ -186,18 +188,26 @@ class _NameCheck:
         return sum(self._names_only_from_memory(files[key], next(i for i, r in enumerate(files[key]["results"]) if r is res))
                    for res, key in results if "memory" in (files[key].get("rag") or {}))
 
-    def _memory_text(self, rag: dict) -> str:
-        """The model-readable files of the memory fold the run used, which must be the one it logged."""
+    def _memory_text(self, data: dict) -> str:
+        """The memory text the run's model could read, from the fold the run used (which must be the one it logged). In
+        insights mode, the memory block and the test's recommended runs, built by the prompt's own functions, since the
+        model sees nothing else; in wikitrace mode, every model-readable file of the fold."""
+        from search_agent import memory_prompt
         from wikitrace.store import LAYERS, load_corpus
+        rag = data["rag"]
         root = os.path.join(EVALUATION_DIR, rag["memory"], rag["memory_fold"])   # relative to evaluation/, like the runner
-        if root not in self._memory_texts:
+        key = (root, rag["memory_mode"], data["test_name"] if rag["memory_mode"] == "insights" else None)
+        if key not in self._memory_texts:
             corpus = load_corpus(root)
             if corpus.fingerprint != rag["memory_fingerprint"]:
                 raise ValueError(f"The memory under {root} is not the one this run used (fingerprint differs)")
-            self._memory_texts[root] = "\n".join(
-                corpus.read(path.relative_to(corpus.root).as_posix())
-                for layer in LAYERS for path in sorted((corpus.root / layer).rglob("*")) if path.is_file())
-        return self._memory_texts[root]
+            if rag["memory_mode"] == "insights":
+                self._memory_texts[key] = memory_prompt(corpus, data["test_name"], "")
+            else:
+                self._memory_texts[key] = "\n".join(
+                    corpus.read(path.relative_to(corpus.root).as_posix())
+                    for layer in LAYERS for path in sorted((corpus.root / layer).rglob("*")) if path.is_file())
+        return self._memory_texts[key]
 
     def _chunks(self, data: dict, i: int) -> list[str]:
         from async_api_connector import APIConnector
@@ -221,7 +231,7 @@ class _NameCheck:
         named = [name for name in data.get("character_set") or [] if _has_word(res["response"], name)]
         if not named:
             return False
-        named = [name for name in named if _has_word(self._memory_text(data["rag"]), name)]
+        named = [name for name in named if _has_word(self._memory_text(data), name)]
         if not named:
             return False
         chunks = self._chunks(data, i)

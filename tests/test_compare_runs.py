@@ -166,16 +166,26 @@ def test_file_level_sign_test_counts_each_result_file_once(tmp_path):
 # ---------------------------------------------------------------- names seen only in the memory
 
 @pytest.fixture
-def memory_runs(make_tester, fake_embedder, search_model, tmp_path):
-    """A memory-tool run without a memory and one with, over the same placements, as run_tests.py writes them."""
+def make_memory_runs(make_tester, fake_embedder, search_model, tmp_path):
+    """A factory of a memory-tool run without a memory and one with, over the same placements, as run_tests.py writes
+    them; its keyword arguments shape the fold (see `write_fold`)."""
     from conftest import MEMORY_TEST, SEARCH_RAG, write_fold
     import dataclasses
-    write_fold(tmp_path / "memory" / "0401")
-    model, _ = search_model
-    make_tester(str(tmp_path / "base" / "CL1K" / MEMORY_TEST), rag=SEARCH_RAG, search_model=model, test_name=MEMORY_TEST).evaluate()
-    rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
-    make_tester(str(tmp_path / "new" / "CL1K" / MEMORY_TEST), rag=rag, search_model=model, test_name=MEMORY_TEST).evaluate()
-    return tmp_path / "base", tmp_path / "new"
+
+    def make(**fold):
+        write_fold(tmp_path / "memory" / "0401", **fold)
+        model, _ = search_model
+        make_tester(str(tmp_path / "base" / "CL1K" / MEMORY_TEST), rag=SEARCH_RAG, search_model=model, test_name=MEMORY_TEST).evaluate()
+        rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
+        make_tester(str(tmp_path / "new" / "CL1K" / MEMORY_TEST), rag=rag, search_model=model, test_name=MEMORY_TEST).evaluate()
+        return tmp_path / "base", tmp_path / "new"
+    return make
+
+
+@pytest.fixture
+def memory_runs(make_memory_runs):
+    """The runs over a fold whose insight names Yuki, so the model was shown that name."""
+    return make_memory_runs(insight_note=" Yuki knows.")
 
 
 def rewrite_results(run_dir, change):
@@ -261,3 +271,44 @@ def test_the_haystack_dir_replaces_the_logged_haystack_path(memory_runs, tmp_pat
     with pytest.raises(FileNotFoundError):
         compare(str(base_dir), str(new_dir))
     assert compare(str(base_dir), str(new_dir), haystack_dir=str(tmp_path / "books"))[200]["new_names"] > 0
+
+
+def answer_yuki_wrongly(run_dir, memory_mode=None):
+    """Every answer of the run is wrong and names Yuki, who is in a passage only when the needle holds Yuki. Returns the
+    number of answers whose needle holds someone else; with `memory_mode`, the run is logged as made in that mode."""
+    (path,) = run_dir.rglob("*.json")
+    data = json.loads(path.read_text())
+    for res in data["results"]:
+        res["response"], res["metric"] = "Yuki", 0
+    if memory_mode:
+        data["rag"]["memory_mode"] = memory_mode
+    path.write_text(json.dumps(data))
+    others = sum(res["selected_character"] != "Yuki" for res in data["results"])
+    assert others   # the test needs a placement for Yuki to be named by guessing
+    return others
+
+
+@pytest.mark.parametrize("fold", [dict(raw_answer="Yuki", insight_note=""), dict(compilation_note=" Yuki found it.")],
+                         ids=["raw", "compilation"])
+def test_insights_mode_ignores_names_only_in_the_raw_or_compilation_files(make_memory_runs, fold):
+    base_dir, new_dir = make_memory_runs(**fold)   # a setup C model never sees these files
+    answer_yuki_wrongly(new_dir)
+    assert compare(str(base_dir), str(new_dir))[200]["new_names"] == 0
+
+
+def test_insights_mode_counts_a_name_in_an_insight(make_memory_runs):
+    base_dir, new_dir = make_memory_runs(raw_answer="Stuart", insight_note=" Yuki knows.")
+    n = answer_yuki_wrongly(new_dir)
+    assert compare(str(base_dir), str(new_dir))[200]["new_names"] == n
+
+
+def test_insights_mode_counts_a_name_in_the_tests_recommended_runs(make_memory_runs):
+    base_dir, new_dir = make_memory_runs(raw_answer="Stuart", question="Which character, such as Yuki, has been to Dresden?")
+    n = answer_yuki_wrongly(new_dir)
+    assert compare(str(base_dir), str(new_dir))[200]["new_names"] == n
+
+
+def test_wikitrace_mode_counts_a_name_only_in_a_raw_file(make_memory_runs):
+    base_dir, new_dir = make_memory_runs(raw_answer="Yuki")   # the model may read the raw traces in this mode
+    n = answer_yuki_wrongly(new_dir, memory_mode="wikitrace")
+    assert compare(str(base_dir), str(new_dir))[200]["new_names"] == n
