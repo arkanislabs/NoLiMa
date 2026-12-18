@@ -16,7 +16,7 @@ from request_cache import write_json_atomic
 
 CORPUS_FILE = "corpus.json"
 RECOMMENDATIONS_FILE = "recommendations.json"
-BOOKKEEPING = (CORPUS_FILE, RECOMMENDATIONS_FILE)
+LAYERS = ("raw", "compilation", "insight")
 STEP_ID = re.compile(r"step-\d{4,}")
 INSIGHT_ID = re.compile(r"insight-\d{4,}")
 
@@ -64,15 +64,16 @@ class Corpus:
 
     def read(self, path: str) -> str:
         """The text of a file at `path`, relative to the fold's root. Anything that could leave the fold, such as an
-        absolute path, `..` or a symlink, and the bookkeeping files raise ValueError."""
+        absolute path, `..` or a symlink, and anything outside raw/, compilation/ and insight/ (the bookkeeping files)
+        raise ValueError."""
         root = self.root.resolve()
         if Path(path).is_absolute():
             raise ValueError(f"Path {path!r} is absolute: give a path relative to the memory root")
         target = (root / path).resolve()
         if target != root and root not in target.parents:
             raise ValueError(f"Path {path!r} leaves the memory root")
-        if target.parent == root and target.name in BOOKKEEPING:
-            raise ValueError(f"Path {path!r} is not part of the memory")
+        if target == root or target.relative_to(root).parts[0] not in LAYERS:
+            raise ValueError(f"Path {path!r} is not in raw/, compilation/ or insight/")
         if not target.is_file():
             raise FileNotFoundError(f"No file {path!r} in the memory")
         return target.read_text(encoding="utf-8")

@@ -186,12 +186,21 @@ def test_read_stays_inside_the_fold(tmp_path, fold):
     assert corpus.read("insight/_index.md").startswith("# Insights")
     for bad in [str(tmp_path / "0402/insight/_index.md"), "/etc/hosts", "../0401/insight/_index.md",
                 "insight/../../0401/insight/_index.md", "../secret.txt", "link", "dirlink/insight/_index.md",
-                "corpus.json", "recommendations.json", "inside", "./corpus.json", "insight/../corpus.json"]:
+                "corpus.json", "recommendations.json", "inside", "./corpus.json", "insight/../corpus.json",
+                "CORPUS.JSON", "./Corpus.json", "insight/../Recommendations.json", "Corpus.json/",
+                "Recommendations.json", "", "."]:
         with pytest.raises(ValueError):
             corpus.read(bad)
-    for missing in ["insight/insight-0099.md", "insight", "raw/step-0003", ""]:
+    for missing in ["insight/insight-0099.md", "insight", "raw/step-0003", "raw"]:
         with pytest.raises(FileNotFoundError):
             corpus.read(missing)
+
+
+def test_read_serves_each_layer(tmp_path, fold):
+    corpus = build(tmp_path / "0402", fold)
+    assert corpus.read("insight/_index.md").startswith("# Insights")
+    assert corpus.read("compilation/step-0003.md").startswith("---")
+    assert corpus.read("raw/step-0003/trace.jsonl").startswith('{"turn": 0')
 
 
 def test_read_allows_inner_dots(tmp_path, fold):
