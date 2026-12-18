@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from compare_runs import compare, format_table, mcnemar_exact
+from compare_runs import cluster_bootstrap_ci, compare, format_table, mcnemar_exact
 
 
 def placement(depth):
@@ -59,9 +59,83 @@ def test_unpaired_files_are_counted_not_dropped_silently(tmp_path):
 
 def test_mismatched_placements_raise(tmp_path):
     write_result(tmp_path / "base", [1, 0], depths=[0, 50])
-    write_result(tmp_path / "new", [1, 0], depths=[0, 60])
+    write_result(tmp_path / "new", [1, 0], depths=[0, 50])
+    path = next((tmp_path / "new").rglob("*.json"))
+    data = json.loads(path.read_text())
+    data["results"][1]["placement_metadata"]["token_depth"] = 51
+    path.write_text(json.dumps(data))
     with pytest.raises(ValueError):
         compare(str(tmp_path / "base"), str(tmp_path / "new"))
+
+
+def test_sampled_run_pairs_with_a_full_run(tmp_path):
+    write_result(tmp_path / "base", [1, 0, 1, 0], depths=[0, 25, 50, 75])
+    write_result(tmp_path / "new", [1, 1], depths=[25, 75])
+    row = compare(str(tmp_path / "base"), str(tmp_path / "new"))[1000]
+    assert row["n_paired"] == 2 and row["gained"] == 2
+    assert row["unmatched_base"] == 2 and row["unmatched_new"] == 0
+    assert row["unpaired_base"] == 0 and row["unpaired_new"] == 0
+
+
+def test_different_selected_character_at_one_depth_raises(tmp_path):
+    write_result(tmp_path / "base", [1], depths=[0])
+    write_result(tmp_path / "new", [1], depths=[0])
+    path = next((tmp_path / "new").rglob("*.json"))
+    data = json.loads(path.read_text())
+    data["results"][0]["selected_character"] = "Ann"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        compare(str(tmp_path / "base"), str(tmp_path / "new"))
+
+
+def test_two_results_at_one_depth_in_a_file_raise(tmp_path):
+    write_result(tmp_path / "base", [1, 0], depths=[5, 5])
+    write_result(tmp_path / "new", [1, 0], depths=[5, 6])
+    with pytest.raises(ValueError):
+        compare(str(tmp_path / "base"), str(tmp_path / "new"))
+
+
+def pair(base, new):
+    return {"metric": base}, {"metric": new}
+
+
+def test_cluster_bootstrap_ci():
+    same = {f"f{i}": [pair(i % 2, i % 2), pair(1, 1)] for i in range(5)}
+    assert cluster_bootstrap_ci(same) == (0.0, 0.0)
+    better = {f"f{i}": [pair(0, 1)] * 3 for i in range(5)}
+    assert cluster_bootstrap_ci(better) == (100.0, 100.0)
+
+
+def test_cluster_bootstrap_ci_is_deterministic_and_leaves_numpy_global_state_alone():
+    import numpy as np
+    groups = {f"f{i}": [pair(0, i % 2), pair(1, 1)] for i in range(8)}
+    np.random.seed(7)
+    expected_next = np.random.random()
+    np.random.seed(7)
+    first = cluster_bootstrap_ci(groups, n_boot=200)
+    assert np.random.random() == expected_next
+    assert cluster_bootstrap_ci(groups, n_boot=200) == first
+    assert first[0] < first[1]
+
+
+def test_table_shows_the_interval_and_unmatched_requests(tmp_path):
+    write_result(tmp_path / "base", [0, 0, 0, 0], depths=[0, 1, 2, 3])
+    write_result(tmp_path / "new", [1, 1], depths=[0, 1])
+    write_result(tmp_path / "base", [0, 1], haystack="rand_book_2", depths=[0, 1])
+    write_result(tmp_path / "new", [1, 1], haystack="rand_book_2", depths=[0, 1])
+    rows = compare(str(tmp_path / "base"), str(tmp_path / "new"))
+    assert rows[1000]["diff_ci"] is not None
+    table = format_table(rows)
+    assert "| 95% CI of Δ | Unmatched requests (base / new) |" in table
+    assert table.splitlines()[2].endswith("| 0 / 0 | [+50.0, +100.0] | 2 / 0 |")
+
+
+def test_row_without_pairs_has_no_interval(tmp_path):
+    write_result(tmp_path / "base", [1], depths=[0])
+    write_result(tmp_path / "new", [1], depths=[9])
+    row = compare(str(tmp_path / "base"), str(tmp_path / "new"))[1000]
+    assert row["n_paired"] == 0 and row["diff_ci"] is None
+    assert "| – |" in format_table({1000: row})
 
 
 def test_table_has_a_pooled_row_over_the_chosen_lengths(tmp_path):
