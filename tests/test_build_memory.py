@@ -220,10 +220,20 @@ def rebuilt(monkeypatch):
 
     def rebuild(data, i, cache_dir, encode, decode, haystack):
         calls.append((data["test_name"], i, cache_dir))
-        return TRACE
+        return [*TRACE[:2], {"role": "assistant", "content": unique_text(data["test_name"], i)}]
 
     monkeypatch.setattr(build_memory, "rebuild_trace", rebuild)
     return calls
+
+
+def unique_text(test, index):
+    return f"trace-text-{test}-{index}"
+
+
+def unique_compilation(user):
+    """A compilation that carries the unique text of the trace it was asked about."""
+    (marker,) = set(re.findall(r"trace-text-\S+", user))
+    return {**compilation(outcome="correct" in user), "title": f"case {marker}"}
 
 
 def do_build(source, tmp_path, connector, **kwargs):
@@ -235,8 +245,9 @@ def do_build(source, tmp_path, connector, **kwargs):
 
 
 def test_fold_never_contains_its_own_family(source, tmp_path, rebuilt):
-    connector = FakeConnector(lambda user: compilation(outcome="correct" in user))
+    connector = FakeConnector(unique_compilation)
     folds = do_build(source, tmp_path, connector)
+    steps = select_steps(str(source), [4000], per_test=2, seed=0)
     assert sorted(Path(f).name for f in folds) == FAMILIES
     for fold in folds:
         held_out = Path(fold).name
@@ -246,9 +257,22 @@ def test_fold_never_contains_its_own_family(source, tmp_path, rebuilt):
         kept = {s.step_id for s in corpus.steps}
         assert all(set(r) <= kept for r in corpus.recommendations.values())
         assert all(i.source_step in kept for i in corpus.insights)
+        gone = [s for s in steps if s.family == held_out]
+        forbidden = [s.step_id for s in gone] + [s.test_name for s in gone] + \
+                    [unique_text(s.test_name, s.index) for s in gone]
         for path in Path(fold).rglob("*"):
+            text = path.relative_to(fold).as_posix()   # file and folder names
             if path.is_file():
-                assert set(re.findall(r"step-\d{4}", path.read_text())) <= kept, path
+                content = path.read_text()
+                if path.name == "recommendations.json":   # its keys are the held-out tests, by design
+                    content = json.dumps(list(json.loads(content).values()))
+                text += "\n" + content
+            assert not [f for f in forbidden if f in text], path
+        for step in corpus.steps:   # each kept step holds its own trace, not another's
+            trace = (Path(fold) / "raw" / step.step_id / "trace.jsonl").read_text()
+            assert unique_text(step.test_name, step.index) in trace
+            assert f"case {unique_text(step.test_name, step.index)}" in \
+                (Path(fold) / "compilation" / f"{step.step_id}.md").read_text()
 
 
 def test_each_step_is_compiled_once_across_folds(source, tmp_path, rebuilt):
@@ -289,3 +313,32 @@ def test_failed_compilations_are_raised_after_the_others_finish_and_nothing_is_w
         do_build(source, tmp_path, connector)
     assert len(connector.calls) == 12
     assert not (tmp_path / "out").exists()
+
+
+def test_an_embedding_failure_on_a_later_fold_leaves_nothing_written(source, tmp_path, rebuilt):
+    calls = []
+
+    async def embed(texts):
+        calls.append(texts)
+        if len(calls) > 2:   # the first fold's two tests succeed, the second fold's first test fails
+            raise RuntimeError("embedding down")
+        return await fake_embed(texts)
+
+    with pytest.raises(RuntimeError, match="embedding down"):
+        do_build(source, tmp_path, FakeConnector(unique_compilation), embed=embed)
+    assert not (tmp_path / "out" / "mem").exists() or not any((tmp_path / "out" / "mem").iterdir())
+
+
+def test_a_test_without_a_usable_episode_raises_before_anything_is_compiled(source, tmp_path, rebuilt):
+    write_result(source, "0401Inv_T03_C02_onehop", "book_1", 4000, [1, 0], fallback_at=(0, 1))
+    connector = FakeConnector(compilation())
+    with pytest.raises(ValueError, match="0401Inv_T03_C02_onehop"):
+        do_build(source, tmp_path, connector)
+    assert connector.calls == [] and rebuilt == []
+
+
+def test_a_length_without_a_usable_episode_raises(source, tmp_path, rebuilt):
+    write_result(source, "0401Inv_T01_C02_onehop", "book_1", 500, [1, 0], fallback_at=(0, 1))
+    with pytest.raises(ValueError, match="500"):
+        do_build(source, tmp_path, FakeConnector(compilation()), lengths=[500, 4000])
+    assert rebuilt == []

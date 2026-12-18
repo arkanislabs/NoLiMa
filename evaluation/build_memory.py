@@ -48,15 +48,18 @@ class CompilationError(ValueError):
 
 # ---------------------------------------------------------------- selection
 
-def _episodes(source_dir: str, lengths: list[int]) -> dict[str, list[dict]]:
-    """The usable episodes of each test of a run, in file and episode order. Whole-text fallbacks and episodes
-    without model requests have no trace to compile, and a distractor cannot be re-placed."""
+def _episodes(source_dir: str, lengths: list[int]) -> tuple[dict[str, list[dict]], set[str]]:
+    """The usable episodes of each test of a run, in file and episode order, and every test that has a file at one of
+    the lengths. Whole-text fallbacks and episodes without model requests have no trace to compile, and a distractor
+    cannot be re-placed."""
     root = Path(source_dir)
     by_test: dict[str, list[dict]] = {}
+    tests: set[str] = set()
     for path in sorted(root.rglob("*.json")):
         data = json.loads(path.read_text())
         if "results" not in data or data.get("context_length") not in lengths or data.get("distractor"):
             continue
+        tests.add(data["test_name"])
         for i, result in enumerate(data["results"]):
             if (result.get("rag") or {}).get("fallback") == "whole_text" or not result.get("turns"):
                 continue
@@ -64,7 +67,7 @@ def _episodes(source_dir: str, lengths: list[int]) -> dict[str, list[dict]]:
             by_test.setdefault(data["test_name"], []).append({
                 "source": path.relative_to(root).as_posix(), "index": i, "outcome": result["metric"] == 1,
                 "length": data["context_length"], "question": question})
-    return by_test
+    return by_test, tests
 
 
 def _take(pools: dict, outcome: bool, length: int, rng: random.Random) -> Optional[dict]:
@@ -102,9 +105,19 @@ def _select_for_test(test: str, episodes: list[dict], lengths: list[int], per_te
 def select_steps(source_dir: str, lengths: list[int], per_test: int, seed: int) -> list[Step]:
     """`per_test` episodes of each test over all its haystacks and lengths, alternating success and failure where both
     exist. Each test is drawn from its own generator, so its sample does not depend on the other tests. Ids run from
-    step-0001 over the whole selection, tests in name order."""
+    step-0001 over the whole selection, tests in name order. Raises ValueError for a test, or a length, with no usable
+    episode: every test of a held-out family needs recommendations, and such a test would get none."""
+    by_test, tests = _episodes(source_dir, lengths)
+    unusable = sorted(tests - set(by_test))
+    if unusable:
+        raise ValueError(f"No usable episode (answered by search, with a trace) at lengths {lengths} for tests: "
+                         f"{', '.join(unusable)}")
+    missing = sorted(set(lengths) - {e["length"] for episodes in by_test.values() for e in episodes})
+    if missing:
+        raise ValueError(f"No usable episode at lengths {missing} in {source_dir}: they may have been answered "
+                         f"from the whole text, without the search tool")
     steps = []
-    for test, episodes in sorted(_episodes(source_dir, lengths).items()):
+    for test, episodes in sorted(by_test.items()):
         for episode in _select_for_test(test, episodes, lengths, per_test, seed):
             steps.append(Step(f"step-{len(steps) + 1:04d}", test, family(test), episode["question"], episode["outcome"],
                               episode["length"], episode["source"], episode["index"]))
@@ -222,7 +235,9 @@ def rebuild_traces(steps: list[Step], source_dir: str, haystack_dir: Optional[st
         path = data["haystack_path"]
         # The runner runs from evaluation/, so a relative path in a result file is relative to that
         path = str(Path(haystack_dir) / Path(path).name) if haystack_dir else str(Path(EVALUATION_DIR) / path)
-        haystack = haystacks.setdefault(path, BookHaystack(path))
+        if path not in haystacks:
+            haystacks[path] = BookHaystack(path)
+        haystack = haystacks[path]
         for step in (s for s in steps if s.source == source):
             try:
                 traces[step.step_id] = rebuild_trace(data, step.index, trace_cache_dir, connector.encode,
@@ -250,13 +265,17 @@ async def build(source_dir: str, name: str, out_dir: str, lengths: list[int], pe
     compilations = await compile_all(steps, traces, connector, usage)
     insights = make_insights(steps, compilations)
     questions = {s.test_name: s.question for s in steps}
+    # Everything that can fail on the network comes before the first file is written
+    plans = []
     for fam, root in roots.items():
         fold = [s for s in steps if s.family != fam]
-        kept = {s.step_id for s in fold}
         recommendations = {test: await recommend(question, fold, embed)
                            for test, question in sorted(questions.items()) if family(test) == fam}
         meta = {"name": name, "held_out_family": fam, "source": Path(source_dir).name, "lengths": lengths,
                 "per_test": per_test, "seed": seed, "compiler": compiler_meta, "port_commit": PORT_COMMIT}
+        plans.append((root, fold, recommendations, meta))
+    for root, fold, recommendations, meta in plans:
+        kept = {s.step_id for s in fold}
         write_corpus(str(root), fold, {i: traces[i] for i in kept}, {i: compilations[i] for i in kept},
                      [i for i in insights if i.source_step in kept], recommendations, meta)
     return [str(root) for root in roots.values()]
