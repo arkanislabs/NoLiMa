@@ -1,4 +1,4 @@
-from run_tests import DEFAULT_TASK_TEMPLATE, EmbeddingTally, RunTally, task_template_for
+from run_tests import DEFAULT_TASK_TEMPLATE, EmbeddingTally, RunTally, depths_kept, episode_count, task_template_for
 
 
 def log(tokens, hits, cost, sent=1, ranked=True):
@@ -59,3 +59,10 @@ def test_run_config_task_template_overrides_the_needle_set():
 def test_needle_set_task_template_is_used_without_a_run_config_one():
     assert task_template_for({"task_template": NEEDLE_SET_TEMPLATE}, None) == NEEDLE_SET_TEMPLATE
     assert task_template_for({}, None) == DEFAULT_TASK_TEMPLATE
+
+
+def test_progress_total_counts_sampled_episodes():
+    assert episode_count(n_runs=6, n_depths=26, depth_sample=None) == 156
+    assert episode_count(n_runs=6, n_depths=26, depth_sample=7) == 42
+    assert depths_kept(26, None) == 26
+    assert depths_kept(26, 7) == 7

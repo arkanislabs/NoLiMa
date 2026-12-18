@@ -33,6 +33,16 @@ def task_template_for(exp_config: dict, run_config_template: Optional[str]) -> s
         return run_config_template
     return exp_config.get("task_template", DEFAULT_TASK_TEMPLATE)
 
+def depths_kept(n_depths: int, depth_sample: Optional[int]) -> int:
+    """The depths each test runs: all of them, or the sample."""
+    return n_depths if depth_sample is None else depth_sample
+
+
+def episode_count(n_runs: int, n_depths: int, depth_sample: Optional[int]) -> int:
+    """The placements of a run, one per kept depth of each haystack and test."""
+    return n_runs * depths_kept(n_depths, depth_sample)
+
+
 class RunTally:
     """What a run has done so far, for the progress bar: spend, requests served from the cache and, in tool mode, searching."""
 
@@ -123,6 +133,8 @@ if __name__ == "__main__":
     parser.add_argument("--use_request_cache", type=bool, default=True, help="Answer identical requests from the request cache instead of the API")
     parser.add_argument("--rag", type=Optional[RAGConfig], default=None, help="RAG baseline: answer from the top_k retrieved chunks of the haystack instead of the whole haystack")
     parser.add_argument("--embedding_cache_dir", type=str, default=DEFAULT_EMBEDDING_CACHE_DIR, help="Directory of the embedding cache, shared by all runs")
+    parser.add_argument("--depth_sample", type=Optional[int], default=None, help="Run only this many of the depths in each test and haystack, the same ones in every run with the same depth_sample_seed; default runs all")
+    parser.add_argument("--depth_sample_seed", type=int, default=0, help="Seed of the depth sample")
     parser.add_argument("--concurrent_tests", type=int, default=1, help="Tests to run at once; each runs all its depths at once")
     parser.add_argument("--progress_label", type=str, default="", help="Prefix for the progress bar, e.g. the stage of a multi-run script ([2/5])")
 
@@ -191,10 +203,12 @@ if __name__ == "__main__":
     tool_mode = args.rag is not None and args.rag.mode == "tool"
     # In tool mode a placement is an episode of several API requests
     unit = "episode" if tool_mode else "req"
+    n_depths = depths_kept(args.document_depth_percent_intervals, args.depth_sample)
+    n_episodes = episode_count(n_runs, args.document_depth_percent_intervals, args.depth_sample)
     print(f"{label}: {args.model_name}, {len(selected_haystacks)} haystacks x {len(tests)} tests x "
-          f"{args.document_depth_percent_intervals} depths = {n_runs * args.document_depth_percent_intervals} "
+          f"{n_depths} depths = {n_episodes} "
           f"{'episodes' if tool_mode else 'requests'}" + rag_line)
-    progress = tqdm(total=n_runs * args.document_depth_percent_intervals, desc=label, unit=unit, dynamic_ncols=True)
+    progress = tqdm(total=n_episodes, desc=label, unit=unit, dynamic_ncols=True)
     tally = RunTally(tool_mode)
     embeddings = EmbeddingTally() if args.rag and args.rag.uses_embeddings else None
     # Built by the first test and reused by the rest: reloading the tokenizer and re-tokenizing each book
@@ -251,7 +265,9 @@ if __name__ == "__main__":
             rag=args.rag,
             embedding_cache_dir=args.embedding_cache_dir,
             embedder=shared["embedder"],
-            search_model=shared["search_model"]
+            search_model=shared["search_model"],
+            depth_sample=args.depth_sample,
+            depth_sample_seed=args.depth_sample_seed
         )
         shared["api_connector"] = tester.api_connector
         shared["embedder"] = getattr(tester, "embedder", None)

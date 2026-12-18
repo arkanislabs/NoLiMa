@@ -68,6 +68,14 @@ def changed_settings(existing_path: str, outputs: dict) -> list:
     return sorted(key for key in keys if existing.get(key) != new.get(key))
 
 
+def sampled_depth_indices(n_depths: int, n_keep: int, sample_seed: int, test_seed: int) -> set:
+    """
+    The depth indices a sampled run keeps. A private generator, so the global one that draws the characters
+    stays untouched; seeded with the test's seed too, so each test and haystack keeps different depths.
+    """
+    return {int(i) for i in np.random.default_rng([sample_seed, test_seed]).choice(n_depths, n_keep, replace=False)}
+
+
 # The tool-mode fields of a request answered without the tool (the haystack fit in top_k chunks)
 WHOLE_TEXT_FALLBACK = {"mode": "tool", "fallback": "whole_text", "searches": [], "n_searches": 0, "budget_refusals": 0,
                        "first_search_needle_retrieved": None}
@@ -105,7 +113,9 @@ class NoLiMa_Tester:
         rag: Optional[RAGConfig] = None,
         embedding_cache_dir: str = DEFAULT_EMBEDDING_CACHE_DIR,
         embedder: Optional[Embedder] = None,
-        search_model: Optional[OpenRouterModel] = None
+        search_model: Optional[OpenRouterModel] = None,
+        depth_sample: Optional[int] = None,
+        depth_sample_seed: int = 0
     ) -> None:
         """
         `api_connector` and `haystack`, when given, are reused instead of built: loading a tokenizer takes
@@ -189,6 +199,10 @@ class NoLiMa_Tester:
         self.metric = metric
         self.seed = seed
         self.distractor = distractor
+        if depth_sample is not None and not 1 <= depth_sample <= document_depth_percent_intervals:
+            raise ValueError(f"depth_sample must be between 1 and the {document_depth_percent_intervals} depths, got {depth_sample}")
+        self.depth_sample = depth_sample
+        self.depth_sample_seed = depth_sample_seed
         
         self.rag = rag
         if rag is not None and rag.mode == "tool":
@@ -324,6 +338,11 @@ class NoLiMa_Tester:
         }
         if self.distractor is not None:
             outputs["distractor"] = self.distractor
+        kept_depths = None
+        if self.depth_sample is not None:
+            outputs["depth_sample"] = {"n": self.depth_sample, "seed": self.depth_sample_seed}
+            kept_depths = sampled_depth_indices(self.document_depth_percent_intervals, self.depth_sample,
+                                                self.depth_sample_seed, self.seed)
         if self.rag is not None:
             # RETRIEVERS is read here, not at import, so the file records the method that produced it
             outputs["rag"] = {**self.rag.logged(), "retriever": dict(RETRIEVERS[self.rag.method])}
@@ -334,7 +353,7 @@ class NoLiMa_Tester:
         results_path = os.path.join(self.results_dir, f"{self.eval_name}.json")
 
         async_tasks = []
-        for i in (np.linspace(self.document_depth_percent_min, self.document_depth_percent_max, self.document_depth_percent_intervals)):
+        for depth_index, i in enumerate(np.linspace(self.document_depth_percent_min, self.document_depth_percent_max, self.document_depth_percent_intervals)):
             needle_depth = i / 100
             api_output = {}
             if "{CHAR}" in self.needle:
@@ -362,6 +381,9 @@ class NoLiMa_Tester:
                 static_depth=self.static_depth,
                 distractor=self.distractor
             )
+            # After the draws above, so a sampled run places its needles and picks its characters as the full run does
+            if kept_depths is not None and depth_index not in kept_depths:
+                continue
 
             if self.rag is None:
                 filled_template = self.task_template.format(haystack=placement_output["text"], question=retrieval_question)

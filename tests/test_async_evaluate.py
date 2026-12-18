@@ -10,7 +10,7 @@ from tenacity import wait_none
 import async_api_connector
 import async_evaluate
 from async_api_connector import APIConnector
-from async_evaluate import result_file_name
+from async_evaluate import result_file_name, sampled_depth_indices
 from conftest import MODEL_CONFIG, OPENROUTER_CONFIG, SEARCH_RAG, CharTokenizer, KiasmaEmbedder
 from data.book_haystack import BookHaystack
 from rag import RETRIEVERS, RAGConfig
@@ -415,3 +415,43 @@ def test_rate_limited_search_episode_is_retried_with_a_fresh_session(make_tester
     assert [r["response"] for r in results] == ["Yuki"] * 3
     # the retried episode's searches and budget start over: one search, as in the others
     assert all(r["rag"]["n_searches"] == 1 and len(r["rag"]["searches"]) == 1 and r["n_turns"] == 2 for r in results)
+
+
+def test_sampled_run_keeps_the_full_runs_placements(make_tester, sent, tmp_path):
+    full = make_tester(str(tmp_path / "full"), document_depth_percent_intervals=5, seed=7).evaluate()
+    sampled = make_tester(str(tmp_path / "sampled"), document_depth_percent_intervals=5, seed=7,
+                          depth_sample=2, depth_sample_seed=3).evaluate()
+    kept = sorted(sampled_depth_indices(5, 2, 3, 7))
+    assert len(sampled) == 2
+    for result, index in zip(sampled, kept):
+        assert result["placement_metadata"] == full[index]["placement_metadata"]
+        assert result["selected_character"] == full[index]["selected_character"]
+
+
+def test_sampled_run_sends_only_the_kept_requests(make_tester, sent, tmp_path):
+    make_tester(str(tmp_path / "sampled"), document_depth_percent_intervals=5, depth_sample=2).evaluate()
+    assert len(sent) == 2
+
+
+def test_sampled_depths_are_stable_and_differ_between_tests():
+    assert sampled_depth_indices(26, 7, 0, 42) == sampled_depth_indices(26, 7, 0, 42)
+    assert len(sampled_depth_indices(26, 7, 0, 42)) == 7
+    assert len({frozenset(sampled_depth_indices(26, 7, 0, seed)) for seed in range(42, 52)}) > 1
+
+
+def test_sampling_is_recorded_only_when_set(make_tester, sent, tmp_path):
+    make_tester(str(tmp_path / "sampled"), depth_sample=2, depth_sample_seed=5).evaluate()
+    sampled = json.loads(next((tmp_path / "sampled").glob("*.json")).read_text())
+    assert sampled["depth_sample"] == {"n": 2, "seed": 5}
+
+
+def test_unsampled_result_files_are_unchanged(make_tester, sent, tmp_path):
+    make_tester(str(tmp_path / "run")).evaluate()
+    saved = json.loads(next((tmp_path / "run").glob("*.json")).read_text())
+    assert "depth_sample" not in saved
+
+
+@pytest.mark.parametrize("n", [0, 4])
+def test_depth_sample_outside_the_depths_is_refused(make_tester, tmp_path, n):
+    with pytest.raises(ValueError, match="depth_sample"):
+        make_tester(str(tmp_path / "run"), depth_sample=n)
