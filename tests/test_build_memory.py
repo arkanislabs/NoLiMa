@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -342,3 +344,15 @@ def test_a_length_without_a_usable_episode_raises(source, tmp_path, rebuilt):
     with pytest.raises(ValueError, match="500"):
         do_build(source, tmp_path, FakeConnector(compilation()), lengths=[500, 4000])
     assert rebuilt == []
+
+
+def test_the_documented_command_runs_from_the_repository_root():
+    """Runs the usage command of the script's docstring, with its environment prefix, from the repository root."""
+    usage = re.search(r"^Usage:\n\s+((?:\S+=\S+ )*)uv run python (\S+)", build_memory.__doc__, re.MULTILINE)
+    prefix, script = usage.groups()
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env.update(pair.split("=", 1) for pair in prefix.split())
+    root = Path(__file__).resolve().parent.parent
+    done = subprocess.run(["uv", "run", "python", script, "--help"], cwd=root, env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert "--per-test" in done.stdout

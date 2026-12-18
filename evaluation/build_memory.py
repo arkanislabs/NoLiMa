@@ -6,7 +6,7 @@ family, so an episode is always answered with a memory built without its own fam
 of the whole selection, so one run has the same name in every fold.
 
 Usage:
-  uv run python evaluation/build_memory.py --source evaluation/results/<run> --name <memory name> \
+  PYTHONPATH=. uv run python evaluation/build_memory.py --source evaluation/results/<run> --name <memory name> \
       --lengths 4000 16000 --per-test 2 --seed 0 --compiler deepseek_v4.1_flash_1017_think_compiler_openrouter \
       --out evaluation/results/memory
 """
