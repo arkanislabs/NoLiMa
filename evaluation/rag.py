@@ -28,6 +28,9 @@ RETRIEVERS = {
     "bm25": {"lexical": "bm25", "bm25_k1": BM25_K1, "bm25_b": BM25_B},
     "dense": {"similarity": "cosine"},
 }
+MEMORY_MODES = ("insights", "wikitrace")
+DEFAULT_MEMORY_MODE = "insights"
+DEFAULT_MAX_READS = 5
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,11 @@ class RAGConfig:
     full_text: bool = False
     # Tool mode's prompt in place of the built-in one: {max_searches}, {question} and, with full_text, {haystack}
     search_task_template: Optional[str] = None
+    # Tool mode with a memory: the root of the memories, one folder per needle family (see wikitrace/store.py). A test
+    # uses the folder of its own family, which was built without any run of that family.
+    memory: Optional[str] = None
+    memory_mode: str = DEFAULT_MEMORY_MODE   # "insights": the fold's insights in the prompt; "wikitrace": the model also reads the corpus
+    max_reads: int = DEFAULT_MAX_READS   # reads of the corpus per episode, for memory_mode "wikitrace"
 
     def logged(self) -> dict:
         """The settings as written to result files; the tool-only ones are left out in `inject` mode, and `full_text`
@@ -54,6 +62,8 @@ class RAGConfig:
             del logged["full_text"]
         if self.search_task_template is None:
             del logged["search_task_template"]
+        if self.memory is None:
+            del logged["memory"], logged["memory_mode"], logged["max_reads"]
         return logged
 
     @property
@@ -77,6 +87,14 @@ class RAGConfig:
             raise ValueError(f"mode must be 'inject' or 'tool', got {self.mode!r}")
         if self.max_searches < 1:
             raise ValueError(f"max_searches must be >= 1, got {self.max_searches}")
+        if self.memory_mode not in MEMORY_MODES:
+            raise ValueError(f"memory_mode must be one of {', '.join(MEMORY_MODES)}, got {self.memory_mode!r}")
+        if self.max_reads < 1:
+            raise ValueError(f"max_reads must be >= 1, got {self.max_reads}")
+        if self.memory is None and (self.memory_mode, self.max_reads) != (DEFAULT_MEMORY_MODE, DEFAULT_MAX_READS):
+            raise ValueError("memory_mode and max_reads need a memory")
+        if self.memory is not None and (self.mode != "tool" or self.full_text):
+            raise ValueError("memory needs mode 'tool' without full_text: it goes in the search tool's prompt")
         if self.search_task_template is not None:
             template = self.search_task_template
             if self.mode != "tool":

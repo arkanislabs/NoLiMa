@@ -266,3 +266,30 @@ def test_search_task_template_defaults_to_the_built_in_prompts():
     assert search_task_template(RAGConfig(mode="tool")) is SEARCH_TASK_TEMPLATE
     assert search_task_template(RAGConfig(mode="tool", full_text=True)) is FULL_TEXT_SEARCH_TASK_TEMPLATE
     assert search_task_template(RAGConfig(mode="tool", search_task_template="Q: {question}")) == "Q: {question}"
+
+
+def test_memory_prompt_is_the_folds_insights_then_the_tests_recommended_runs_then_the_question(tmp_path):
+    from conftest import MEMORY_TEST, write_fold
+    from search_agent import memory_prompt
+    from wikitrace.prompts import memory_block, render_recommendation
+    from wikitrace.store import load_corpus
+    write_fold(tmp_path / "0401")
+    corpus = load_corpus(str(tmp_path / "0401"))
+    episodes = {s.step_id: s for s in corpus.steps}
+    prompt = memory_prompt(corpus, MEMORY_TEST, "THE QUESTION PROMPT")
+    assert prompt == "\n\n".join([memory_block(corpus.insights),
+                                  render_recommendation(["step-0003", "step-0017"], corpus.insights, episodes),
+                                  "THE QUESTION PROMPT"])
+    assert prompt.index('<insight id="insight-0001">') < prompt.index("<similar_past_runs>") < prompt.index("THE QUESTION")
+    # the same prefix for every test of the fold, so the provider can cache it
+    other = memory_prompt(corpus, MEMORY_TEST, "ANOTHER")
+    assert other.split("<similar_past_runs>")[0] == prompt.split("<similar_past_runs>")[0]
+
+
+def test_memory_prompt_of_a_test_without_recommendations_is_refused(tmp_path):
+    from conftest import write_fold
+    from search_agent import memory_prompt
+    from wikitrace.store import load_corpus
+    write_fold(tmp_path / "0401")
+    with pytest.raises(ValueError, match="0401Inv_T09"):
+        memory_prompt(load_corpus(str(tmp_path / "0401")), "0401Inv_T09_C01_onehop", "Q")

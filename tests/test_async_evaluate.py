@@ -11,7 +11,7 @@ import async_api_connector
 import async_evaluate
 from async_api_connector import APIConnector
 from async_evaluate import result_file_name, sampled_depth_indices
-from conftest import MODEL_CONFIG, OPENROUTER_CONFIG, SEARCH_RAG, CharTokenizer, KiasmaEmbedder
+from conftest import MEMORY_TEST, MODEL_CONFIG, OPENROUTER_CONFIG, SEARCH_RAG, CharTokenizer, KiasmaEmbedder, write_fold
 from data.book_haystack import BookHaystack
 from rag import RETRIEVERS, RAGConfig
 from request_cache import RequestCache
@@ -308,6 +308,110 @@ def test_tool_mode_fallback_sends_and_logs_the_runs_own_task_template(
     assert bodies == [] and len(sent) == 3 and all(r["request_cache_hit"] for r in results)
     (result_file,) = (tmp_path / "tool").iterdir()
     assert json.loads(result_file.read_text())["task_template"] == hinted
+
+@pytest.fixture
+def memory(tmp_path):
+    """A memory root with a fold for each of 0401 and 0402, and the RAG config that uses it."""
+    for held_out in ("0401", "0402"):
+        write_fold(tmp_path / "memory" / held_out, held_out, tests=(MEMORY_TEST, "0402Inv_T01_C01_onehop"))
+    return dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
+
+
+def first_turn_prompts(bodies):
+    return [body["messages"][1]["content"] for body in bodies if not any(m["role"] == "tool" for m in body["messages"])]
+
+
+def test_episode_prompt_starts_with_the_folds_insights(make_tester, fake_embedder, search_model, memory, tmp_path):
+    from search_agent import memory_prompt
+    from wikitrace.prompts import memory_block
+    from wikitrace.store import load_corpus
+    model, bodies = search_model
+    make_tester(str(tmp_path / "run"), rag=memory, search_model=model, test_name=MEMORY_TEST).evaluate()
+    corpus = load_corpus(str(tmp_path / "memory" / "0401"))
+    search_prompt = SEARCH_TASK_TEMPLATE.format(max_searches=10, question="Which character has been to Helsinki?")
+    (prompt,) = set(first_turn_prompts(bodies))
+    assert prompt.startswith(memory_block(corpus.insights) + "\n\n<similar_past_runs>")
+    assert prompt.endswith("\n\n" + search_prompt)
+    assert prompt == memory_prompt(corpus, MEMORY_TEST, search_prompt)
+    assert "step-0003 (success)" in prompt and "step-0017 (failure)" in prompt
+    assert [m["role"] for m in bodies[0]["messages"]] == ["system", "user"]   # the system message is unchanged
+
+
+def test_episode_uses_the_memory_without_its_family(make_tester, fake_embedder, search_model, memory, tmp_path):
+    model, bodies = search_model
+    results = make_tester(str(tmp_path / "run"), rag=memory, search_model=model, test_name=MEMORY_TEST).evaluate()
+    (prompt,) = set(first_turn_prompts(bodies))
+    assert "fold 0401" in prompt and "fold 0402" not in prompt
+    (result_file,) = (tmp_path / "run").iterdir()
+    from wikitrace.store import load_corpus
+    rag = json.loads(result_file.read_text())["rag"]
+    assert rag["memory"] == memory.memory and rag["memory_mode"] == "insights" and rag["max_reads"] == 5
+    assert rag["memory_fold"] == "0401"
+    assert rag["memory_fingerprint"] == load_corpus(str(tmp_path / "memory" / "0401")).fingerprint
+    assert all("memory_fold" not in r["rag"] for r in results)
+
+
+def test_a_test_of_the_other_family_loads_the_other_fold(make_tester, fake_embedder, search_model, memory, tmp_path):
+    model, bodies = search_model
+    make_tester(str(tmp_path / "run"), rag=memory, search_model=model, test_name="0402Inv_T01_C01_onehop").evaluate()
+    (prompt,) = set(first_turn_prompts(bodies))
+    assert "fold 0402" in prompt and "fold 0401" not in prompt
+
+
+def test_the_memory_is_loaded_once_per_tester(make_tester, fake_embedder, search_model, memory, tmp_path, monkeypatch):
+    loads = []
+    real = async_evaluate.load_corpus
+    monkeypatch.setattr(async_evaluate, "load_corpus", lambda root: loads.append(root) or real(root))
+    model, _ = search_model
+    make_tester(str(tmp_path / "run"), rag=memory, search_model=model, test_name=MEMORY_TEST).evaluate()
+    assert loads == [str(tmp_path / "memory" / "0401")]
+
+
+def test_a_memory_that_saw_the_tests_family_is_refused(make_tester, fake_embedder, search_model, tmp_path):
+    write_fold(tmp_path / "memory" / "0401", meta_family="0402")   # a folder named 0401, built without 0402
+    rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
+    model, bodies = search_model
+    with pytest.raises(ValueError, match="0402"):
+        make_tester(str(tmp_path / "run"), rag=rag, search_model=model, test_name=MEMORY_TEST)
+    assert bodies == []
+
+
+def test_a_test_without_recommendations_in_the_fold_is_refused(make_tester, fake_embedder, search_model, tmp_path):
+    write_fold(tmp_path / "memory" / "0401", tests=("0401Inv_T09_C01_onehop",))
+    rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
+    with pytest.raises(ValueError, match=MEMORY_TEST):
+        make_tester(str(tmp_path / "run"), rag=rag, search_model=search_model[0], test_name=MEMORY_TEST)
+
+
+def test_the_wikitrace_memory_mode_is_not_available_yet(make_tester, fake_embedder, search_model, memory, tmp_path):
+    rag = dataclasses.replace(memory, memory_mode="wikitrace")
+    with pytest.raises(NotImplementedError, match="wikitrace"):
+        make_tester(str(tmp_path / "run"), rag=rag, search_model=search_model[0], test_name=MEMORY_TEST)
+
+
+def test_the_logged_task_template_holds_the_memory_block_and_a_recommendation_slot(
+        make_tester, fake_embedder, search_model, memory, tmp_path):
+    from wikitrace.prompts import MEMORY_BLOCK
+    model, _ = search_model
+    make_tester(str(tmp_path / "run"), rag=memory, search_model=model, test_name=MEMORY_TEST).evaluate()
+    (result_file,) = (tmp_path / "run").iterdir()
+    saved = json.loads(result_file.read_text())
+    assert saved["task_template"] == MEMORY_BLOCK + "\n\n{recommended}\n\n" + SEARCH_TASK_TEMPLATE
+    assert "{insights}" in saved["task_template"] and "insight-0001" not in saved["task_template"]
+
+
+def test_whole_text_fallback_of_a_memory_run_is_the_full_context_request(
+        make_tester, sent, fake_embedder, search_model, tmp_path):
+    write_fold(tmp_path / "memory" / "0401")
+    model, bodies = search_model
+    make_tester(str(tmp_path / "full"), test_name=MEMORY_TEST).evaluate()
+    rag = RAGConfig(mode="tool", top_k=3, memory=str(tmp_path / "memory"))   # the haystack is one chunk
+    results = make_tester(str(tmp_path / "tool"), rag=rag, search_model=model, test_name=MEMORY_TEST).evaluate()
+    assert bodies == [] and len(sent) == 3 and all(r["request_cache_hit"] for r in results)
+    assert not any("insight" in request["messages"][-1]["content"] for request in sent)
+    (result_file,) = (tmp_path / "tool").iterdir()
+    assert json.loads(result_file.read_text())["task_template"] == "{haystack}\n\nQuestion: {question}"
+
 
 def test_full_text_rag_prompts_hold_the_whole_text_then_the_retrieved_chunks(make_tester, sent, fake_embedder, tmp_path):
     make_tester(str(tmp_path / "full")).evaluate()

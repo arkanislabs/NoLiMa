@@ -9,20 +9,31 @@ on those discordant pairs. The requests of one result file share its test and ha
 needle's depth, so they are not independent: the file-level sign test counts the files whose score went up or down,
 which is the more cautious of the two. The 95% CI of the accuracy difference is a bootstrap that resamples whole result
 files (test x haystack), so it respects that dependence; McNemar's p-value does not. Needle found and searches per request come from tool-mode RAG logs, when the run has them.
+Names seen only in memory counts, for a run with a memory, its wrong answers that name a character of the needle set which
+the fold's memory files (raw traces, compilations, insights) hold and none of the passages the episode's searches returned:
+a name the model can only have taken from the memory. It re-places the needle in the haystack and tokenizes it again, so it
+needs the repository root on PYTHONPATH and the haystack (`--haystack-dir`, else the result file's haystack_path, relative
+to evaluation/); runs without a memory, and runs without such an answer, load neither.
 
 Run from the repository root or evaluation/:
     uv run python evaluation/compare_runs.py <base_run_dir> <new_run_dir> [--lengths 1000 2000] [--pool 2000 4000]
+For runs with a memory:
+    PYTHONPATH=. uv run python evaluation/compare_runs.py <base_run_dir> <new_run_dir> --haystack-dir data/haystack/rand_shuffle
 """
 import argparse
 import glob
 import json
 import os
+import re
 from math import comb
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
 
 from gather_results import format_length
+
+EVALUATION_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def mcnemar_exact(gained: int, lost: int) -> float:
@@ -64,7 +75,8 @@ def _rag_value(res: dict, key: str):
 
 
 def _row(pairs: list[tuple[dict, dict, str]], unpaired_base: int, unpaired_new: int,
-         unmatched_base: int = 0, unmatched_new: int = 0) -> dict:
+         unmatched_base: int = 0, unmatched_new: int = 0, base_names: Optional[int] = None,
+         new_names: Optional[int] = None) -> dict:
     gained = sum(not b["metric"] and n["metric"] for b, n, _ in pairs)
     lost = sum(b["metric"] and not n["metric"] for b, n, _ in pairs)
     file_change: dict[str, int] = {}
@@ -99,6 +111,8 @@ def _row(pairs: list[tuple[dict, dict, str]], unpaired_base: int, unpaired_new: 
         "unpaired_new": unpaired_new,
         "unmatched_base": unmatched_base,
         "unmatched_new": unmatched_new,
+        "base_names": base_names,
+        "new_names": new_names,
         "diff_ci": cluster_bootstrap_ci(by_file) if pairs else None,
     }
 
@@ -116,7 +130,10 @@ def _by_depth(key: str, results: list[dict]) -> dict[float, dict]:
 def paired_requests(base_dir: str, new_dir: str) -> tuple[dict[int, list], dict[int, list[int]], dict[int, list[int]]]:
     """Per context length: the (base, new, result file) triples paired on file and depth, the counts of files found in
     only one run, and the counts of requests at a depth only one run has (within files both runs have)."""
-    base, new = _load(base_dir), _load(new_dir)
+    return _pair(_load(base_dir), _load(new_dir))
+
+
+def _pair(base: dict[str, dict], new: dict[str, dict]) -> tuple[dict[int, list], dict[int, list[int]], dict[int, list[int]]]:
     pairs: dict[int, list] = {}
     unpaired: dict[int, list[int]] = {}
     unmatched: dict[int, list[int]] = {}
@@ -147,12 +164,95 @@ def paired_requests(base_dir: str, new_dir: str) -> tuple[dict[int, list], dict[
     return pairs, unpaired, unmatched
 
 
-def compare(base_dir: str, new_dir: str, lengths: Optional[list[int]] = None) -> dict[int, dict]:
+def _has_word(text: str, word: str) -> bool:
+    return re.search(rf"\b{re.escape(word)}\b", text) is not None
+
+
+class _NameCheck:
+    """Counts the wrong answers of a run that name a character only its memory holds. The memory files, the books and the
+    tokenizer are read on first use, so a run without a memory, or without a wrong answer that names a character the
+    memory holds, reads none of them."""
+
+    def __init__(self, haystack_dir: Optional[str]):
+        self.haystack_dir = haystack_dir
+        self._memory_texts: dict[str, str] = {}
+        self._connectors: dict[str, object] = {}
+        self._books: dict[str, object] = {}
+
+    def count(self, files: dict[str, dict], results: list[tuple[dict, str]]) -> Optional[int]:
+        """Over the given (result, file key) pairs of a run; None when no file of the run has a memory."""
+        if not any("memory" in (data.get("rag") or {}) for data in files.values()):
+            return None
+        return sum(self._names_only_from_memory(files[key], next(i for i, r in enumerate(files[key]["results"]) if r is res))
+                   for res, key in results if "memory" in (files[key].get("rag") or {}))
+
+    def _memory_text(self, rag: dict) -> str:
+        """The model-readable files of the memory fold the run used, which must be the one it logged."""
+        from wikitrace.store import LAYERS, load_corpus
+        root = os.path.join(EVALUATION_DIR, rag["memory"], rag["memory_fold"])   # relative to evaluation/, like the runner
+        if root not in self._memory_texts:
+            corpus = load_corpus(root)
+            if corpus.fingerprint != rag["memory_fingerprint"]:
+                raise ValueError(f"The memory under {root} is not the one this run used (fingerprint differs)")
+            self._memory_texts[root] = "\n".join(
+                corpus.read(path.relative_to(corpus.root).as_posix())
+                for layer in LAYERS for path in sorted((corpus.root / layer).rglob("*")) if path.is_file())
+        return self._memory_texts[root]
+
+    def _chunks(self, data: dict, i: int) -> list[str]:
+        from async_api_connector import APIConnector
+        from data.book_haystack import BookHaystack
+        from traces import place_episode
+        config = json.dumps(data["model_config"], sort_keys=True)
+        if config not in self._connectors:   # the logged config: the tokenizer loads, no request is sent
+            self._connectors[config] = APIConnector(cache=None, **data["model_config"])
+        connector = self._connectors[config]
+        path = data["haystack_path"]
+        path = str(Path(self.haystack_dir) / Path(path).name) if self.haystack_dir else str(Path(EVALUATION_DIR) / path)
+        if path not in self._books:
+            self._books[path] = BookHaystack(path)
+        _, _, chunks = place_episode(data, i, connector.encode, connector.decode, self._books[path])
+        return chunks
+
+    def _names_only_from_memory(self, data: dict, i: int) -> bool:
+        res = data["results"][i]
+        if res["metric"] or (res.get("rag") or {}).get("fallback") == "whole_text":
+            return False
+        named = [name for name in data.get("character_set") or [] if _has_word(res["response"], name)]
+        if not named:
+            return False
+        named = [name for name in named if _has_word(self._memory_text(data["rag"]), name)]
+        if not named:
+            return False
+        chunks = self._chunks(data, i)
+        if len(chunks) != res["rag"]["n_chunks"]:
+            raise ValueError(f"Episode {i}: the haystack gives {len(chunks)} chunks, the result file logged n_chunks "
+                             f"{res['rag']['n_chunks']}: it is not the haystack the run used")
+        passages = "\n".join(chunks[j] for search in res["rag"]["searches"] for j in search["retrieved"])
+        return any(not _has_word(passages, name) for name in named)
+
+
+def compare(base_dir: str, new_dir: str, lengths: Optional[list[int]] = None,
+            haystack_dir: Optional[str] = None) -> dict[int, dict]:
     """Per context length: paired accuracy with the bootstrap CI of the difference, gained and lost requests, McNemar p,
-    files better and worse with their sign test p, needle found, searches and the unmatched requests."""
-    pairs, unpaired, unmatched = paired_requests(base_dir, new_dir)
-    return {length: _row(pairs[length], *unpaired[length], *unmatched[length]) | {"_pairs": pairs[length]}
-            for length in sorted(pairs) if lengths is None or length in lengths}
+    files better and worse with their sign test p, needle found, searches, the unmatched requests and the names seen only
+    in memory (which look for the books in `haystack_dir`)."""
+    base, new = _load(base_dir), _load(new_dir)
+    pairs, unpaired, unmatched = _pair(base, new)
+    names = _NameCheck(haystack_dir)
+    rows = {}
+    for length in sorted(pairs):
+        if lengths is None or length in lengths:
+            rows[length] = _row(pairs[length], *unpaired[length], *unmatched[length],
+                                names.count(base, [(b, key) for b, _, key in pairs[length]]),
+                                names.count(new, [(n, key) for _, n, key in pairs[length]])) | {"_pairs": pairs[length]}
+    return rows
+
+
+def _sum_or_none(values: list[Optional[int]]) -> Optional[int]:
+    """The sum of the counts a run has; None if it has none (the run has no memory)."""
+    counts = [v for v in values if v is not None]
+    return sum(counts) if counts else None
 
 
 def _fmt(value, digits=1, signed=False) -> str:
@@ -177,15 +277,16 @@ def _table_line(label: str, row: dict) -> str:
             f"| {_fmt(row['base_needle'])} → {_fmt(row['new_needle'])} "
             f"| {_fmt(row['base_searches'], 2)} → {_fmt(row['new_searches'], 2)} "
             f"| {row['unpaired_base']} / {row['unpaired_new']} "
-            f"| {_fmt_ci(row['diff_ci'])} | {row['unmatched_base']} / {row['unmatched_new']} |")
+            f"| {_fmt_ci(row['diff_ci'])} | {row['unmatched_base']} / {row['unmatched_new']} "
+            f"| {_fmt(row['base_names'], 0)} / {_fmt(row['new_names'], 0)} |")
 
 
 def format_table(rows: dict[int, dict], pool: Optional[list[int]] = None) -> str:
     """A markdown table, one line per length, then a line pooled over the `pool` lengths (all of them by default)."""
     lines = ["| Context length | Paired requests | Base acc. | New acc. | Δ points | Gained | Lost | McNemar p "
              "| Files better / worse (sign test p) | Needle found (%) | Searches / request | Unpaired files (base / new) "
-             "| 95% CI of Δ | Unmatched requests (base / new) |",
-             "|:---|---:|---:|---:|---:|---:|---:|---:|:---:|:---:|:---:|:---:|:---:|:---:|"]
+             "| 95% CI of Δ | Unmatched requests (base / new) | Names seen only in memory (base / new) |",
+             "|:---|---:|---:|---:|---:|---:|---:|---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|"]
     lines += [_table_line(format_length(length), row) for length, row in rows.items()]
     pool = [length for length in (pool or list(rows)) if length in rows]
     if pool:
@@ -193,7 +294,9 @@ def format_table(rows: dict[int, dict], pool: Optional[list[int]] = None) -> str
                       sum(rows[length]["unpaired_base"] for length in pool),
                       sum(rows[length]["unpaired_new"] for length in pool),
                       sum(rows[length]["unmatched_base"] for length in pool),
-                      sum(rows[length]["unmatched_new"] for length in pool))
+                      sum(rows[length]["unmatched_new"] for length in pool),
+                      _sum_or_none([rows[length]["base_names"] for length in pool]),
+                      _sum_or_none([rows[length]["new_names"] for length in pool]))
         lines.append(_table_line("Pooled " + ", ".join(format_length(length) for length in pool), pooled))
     return "\n".join(lines)
 
@@ -204,9 +307,12 @@ def main() -> None:
     parser.add_argument("new_run_dir")
     parser.add_argument("--lengths", type=int, nargs="+", help="context lengths to show (default: all in either run)")
     parser.add_argument("--pool", type=int, nargs="+", help="lengths of the pooled line (default: all shown)")
+    parser.add_argument("--haystack-dir", default=None,
+                        help="Folder of the haystack files, matched by file name, in place of the result files' haystack_path; "
+                             "used for the names seen only in memory")
     args = parser.parse_args()
     print(f"Base: {args.base_run_dir}\nNew:  {args.new_run_dir}\n")
-    print(format_table(compare(args.base_run_dir, args.new_run_dir, args.lengths), args.pool))
+    print(format_table(compare(args.base_run_dir, args.new_run_dir, args.lengths, args.haystack_dir), args.pool))
 
 
 if __name__ == "__main__":

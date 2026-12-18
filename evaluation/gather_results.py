@@ -204,6 +204,8 @@ def summarize_runs(loaded: list, n_examples: int = N_SEARCH_EXAMPLES, seed: int 
             rag = data.get("rag")
             if rag is not None and "method" not in rag:
                 rag = {**rag, "method": "hybrid"}   # files from before the method was configurable
+            if rag is not None and "memory" in rag:
+                rag = {k: v for k, v in rag.items() if k not in ("memory_fold", "memory_fingerprint")}   # differ by test family
             rag_settings[json.dumps(rag, sort_keys=True)] = rag
             rag_files += rag is not None
             stats["haystacks"].add(os.path.basename(data.get("haystack_path", "")))
@@ -462,6 +464,8 @@ def build_report(summaries: dict, models: dict, results_dirs: list) -> str:
             settings = [f"`method` = `{rag['method']}`"]
             if rag.get("mode") == "tool":
                 settings += ["`mode` = `tool`", f"`max_searches` = {rag['max_searches']}"]
+            if rag.get("memory"):
+                settings.append(f"`memory` = {os.path.basename(os.path.normpath(rag['memory']))} ({rag['memory_mode']})")
             if rag.get("full_text"):
                 settings.append("`full_text` = true (the whole text is in the prompt too)")
             if rag.get("search_task_template"):

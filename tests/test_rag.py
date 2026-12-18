@@ -181,6 +181,31 @@ def test_search_task_template_is_logged_only_when_set():
     assert RAGConfig(mode="tool", search_task_template="Q: {question}").logged()["search_task_template"] == "Q: {question}"
 
 
+@pytest.mark.parametrize("kwargs", [dict(memory="m"),   # inject mode has no search tool to remember with
+                                    dict(memory="m", mode="tool", full_text=True)])
+def test_memory_needs_tool_mode_without_full_text(kwargs):
+    with pytest.raises(ValueError):
+        RAGConfig(**kwargs)
+
+
+def test_memory_settings_logged_only_when_set():
+    for key in ("memory", "memory_mode", "max_reads"):
+        assert key not in RAGConfig(mode="tool").logged()
+    logged = RAGConfig(mode="tool", memory="m").logged()
+    assert (logged["memory"], logged["memory_mode"], logged["max_reads"]) == ("m", "insights", 5)
+
+
+@pytest.mark.parametrize("kwargs", [dict(memory="m", memory_mode="graph"), dict(memory="m", max_reads=0),
+                                    dict(memory_mode="wikitrace"), dict(max_reads=3)])   # the last two have no memory
+def test_memory_settings_are_checked(kwargs):
+    with pytest.raises(ValueError):
+        RAGConfig(mode="tool", **kwargs)
+
+
+def test_memory_modes_are_valid():
+    assert RAGConfig(mode="tool", memory="m", memory_mode="wikitrace", max_reads=2).logged()["max_reads"] == 2
+
+
 @pytest.mark.parametrize("kwargs", [dict(search_task_template="Q: {question}"),   # inject mode sends no search prompt
                                     dict(mode="tool", search_task_template="no question"),
                                     dict(mode="tool", search_task_template="{haystack} Q: {question}"),

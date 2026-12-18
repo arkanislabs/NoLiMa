@@ -8,6 +8,8 @@ echo $$
 # Whole text + RAG (rag.full_text): the prompt has the whole haystack, plus
 #  - the search tool with top_k 1, which the model may use or not (run_config/*_rag_full_tool_*.yaml)
 #  - the top_k 3 retrieved chunks after the whole text, no tool (run_config/*_rag_full_c1000_k3_*.yaml)
+# Memory tool with WikiTrace insights in the prompt (setup C, 7 depths per test), after build_memory.py has built the
+# memories under results/memory/; uncomment to run (run_config/*_rag_tool_wikitrace_insights_c1000_k1_*.yaml)
 # One config per line; comment a line out with # to skip that stage
 configs=(
 #    run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_full_tool_c1000_k1_250.yaml
@@ -18,6 +20,12 @@ configs=(
 #    run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_full_tool_c1000_k1_8K.yaml
 #    run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_full_tool_c1000_k1_16K.yaml
 #    run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_full_tool_c1000_k1_32K.yaml
+#    run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_wikitrace_insights_c1000_k1_1K.yaml
+#    run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_wikitrace_insights_c1000_k1_2K.yaml
+#    run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_wikitrace_insights_c1000_k1_4K.yaml
+#    run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_wikitrace_insights_c1000_k1_8K.yaml
+#    run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_wikitrace_insights_c1000_k1_16K.yaml
+#    run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_wikitrace_insights_c1000_k1_32K.yaml
     run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_full_c1000_k3_250.yaml
     run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_full_c1000_k3_500.yaml
     run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_full_c1000_k3_1K.yaml

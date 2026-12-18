@@ -76,19 +76,13 @@ def _restore(value, candidates: dict[str, str]):
     return value
 
 
-def rebuild_trace(data: dict, i: int, cache_dir: str, encode: Callable, decode: Callable,
-                  haystack: BookHaystack) -> list[dict]:
+def place_episode(data: dict, i: int, encode: Callable, decode: Callable,
+                  haystack: BookHaystack) -> tuple[str, str, list[str]]:
     """
-    The messages of episode `i` of the result file `data`: system, user, the assistant's tool calls, the tool results
-    with their full passages, and the final answer. Raises FileNotFoundError when the cache entry is missing,
-    TraceMismatch when a digest matches no rebuilt text, and ValueError when there is no trace to rebuild.
+    The question, the haystack with the needle re-placed, and the haystack's chunks, of episode `i` of the result file
+    `data`, as the run made them. Raises ValueError when the haystack cannot be re-placed or is not the run's book.
     """
     result = data["results"][i]
-    rag = result.get("rag") or {}
-    if rag.get("fallback") == "whole_text":
-        raise ValueError(f"Episode {i} was answered with the whole text, without the search tool: no trace to rebuild")
-    if not result.get("turns"):
-        raise ValueError(f"Episode {i} has no model requests")
     if data.get("distractor"):
         raise ValueError("The result file has a distractor, which is placed with numpy's global random generator: "
                          "the haystack cannot be re-placed")
@@ -110,10 +104,27 @@ def rebuild_trace(data: dict, i: int, cache_dir: str, encode: Callable, decode: 
         shift=data["shift"],
         static_depth=data["static_depth"],
     )
+    _, _, chunks = chunk_text(placement["text"], _rag_config(data["rag"]), encode, decode)
+    return question, placement["text"], chunks
+
+
+def rebuild_trace(data: dict, i: int, cache_dir: str, encode: Callable, decode: Callable,
+                  haystack: BookHaystack) -> list[dict]:
+    """
+    The messages of episode `i` of the result file `data`: system, user, the assistant's tool calls, the tool results
+    with their full passages, and the final answer. Raises FileNotFoundError when the cache entry is missing,
+    TraceMismatch when a digest matches no rebuilt text, and ValueError when there is no trace to rebuild.
+    """
+    result = data["results"][i]
+    rag = result.get("rag") or {}
+    if rag.get("fallback") == "whole_text":
+        raise ValueError(f"Episode {i} was answered with the whole text, without the search tool: no trace to rebuild")
+    if not result.get("turns"):
+        raise ValueError(f"Episode {i} has no model requests")
+    question, placed_text, chunks = place_episode(data, i, encode, decode, haystack)
     config = _rag_config(data["rag"])
-    _, _, chunks = chunk_text(placement["text"], config, encode, decode)
 
     stored = _stored_request(cache_dir, result["turns"][-1]["request_hash"])
-    candidates = _candidates(data, config, result, question, placement["text"], chunks)
+    candidates = _candidates(data, config, result, question, placed_text, chunks)
     messages = _restore(stored["body"]["messages"], candidates)
     return messages + [{"role": "assistant", "content": result["response"]}]

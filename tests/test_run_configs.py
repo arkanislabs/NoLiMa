@@ -82,3 +82,24 @@ def test_full_context_only_hint_configs_differ_from_full_context_only_by_the_hin
     assert "{haystack}\n\n" + HINT + "\n\nUse the information provided in the book snippet" in template
     assert config.pop("parent_results_dir") == base.pop("parent_results_dir").replace("_openrouter/", "_openrouter_hint/")
     assert config == base
+
+
+INSIGHTS_CONFIGS = sorted(glob.glob(os.path.join(CONFIG_DIR, "*_rag_tool_wikitrace_insights_c1000_k1_*.yaml")))
+
+
+def test_there_is_an_insights_config_for_every_length_from_1k_to_32k():
+    lengths = [os.path.basename(path).rsplit("_", 1)[1] for path in INSIGHTS_CONFIGS]
+    assert sorted(lengths) == sorted(f"{n}.yaml" for n in ("1K", "2K", "4K", "8K", "16K", "32K"))
+
+
+@pytest.mark.parametrize("path", INSIGHTS_CONFIGS, ids=os.path.basename)
+def test_insights_configs_differ_from_the_memory_tool_only_by_memory_and_sampling(path):
+    with open(path) as f:
+        config = yaml.safe_load(f)
+    with open(path.replace("_rag_tool_wikitrace_insights_", "_rag_tool_")) as f:
+        base = yaml.safe_load(f)
+    assert config["rag"].pop("memory") == "./results/memory/wikitrace_rag_tool_c1000_k1_label"
+    assert config["rag"].pop("memory_mode") == "insights"
+    assert (config.pop("depth_sample"), config.pop("depth_sample_seed")) == (7, 0)
+    assert config.pop("parent_results_dir") == base.pop("parent_results_dir").replace("_rag_tool_", "_rag_tool_wikitrace_insights_")
+    assert config == base

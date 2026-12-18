@@ -24,8 +24,9 @@ from jsonargparse import ArgumentParser, ActionConfigFile
 from data.book_haystack import BookHaystack
 from embeddings import DEFAULT_EMBEDDING_CACHE_DIR, Embedder, load_embedder
 from rag import FULL_TEXT_PASSAGES_HEADER, RAGConfig, RETRIEVERS, build_index, retrieve_context
-from search_agent import (OpenRouterModel, SearchSession, build_search_agent, build_search_model,
-                          run_search_episode, search_model_settings, search_task_template)
+from search_agent import (OpenRouterModel, SearchSession, build_search_agent, build_search_model, memory_prompt,
+                          memory_task_template, run_search_episode, search_model_settings, search_task_template)
+from wikitrace.store import family, load_corpus
 from pydantic_ai.exceptions import ModelHTTPError, ModelRateLimitError   # after search_agent, which hides its banner
 
 
@@ -207,6 +208,7 @@ class NoLiMa_Tester:
         self.depth_sample_seed = depth_sample_seed
         
         self.rag = rag
+        self.memory = self._load_memory(rag, test_name)
         if rag is not None and rag.mode == "tool":
             # Built before the embedder: a model config that cannot run tool mode fails before anything is loaded
             self.search_model = search_model or build_search_model(self.model_config, self.api_connector.cache)
@@ -226,6 +228,21 @@ class NoLiMa_Tester:
         self.eval_name = result_file_name(model_name, test_name, haystack_path, context_length)
 
     
+    @staticmethod
+    def _load_memory(rag: Optional[RAGConfig], test_name: str):
+        """The memory of the test's own family, built without any run of that family, or None without `rag.memory`."""
+        if rag is None or rag.memory is None:
+            return None
+        if rag.memory_mode != "insights":
+            raise NotImplementedError(f"memory_mode {rag.memory_mode!r} is not available yet")
+        corpus = load_corpus(os.path.join(rag.memory, family(test_name)))
+        if corpus.meta["held_out_family"] != family(test_name):
+            raise ValueError(f"The memory under {corpus.root} was built without family {corpus.meta['held_out_family']}, "
+                             f"not without {family(test_name)}, the family of test {test_name}: it may hold runs of it")
+        if test_name not in corpus.recommendations:
+            raise ValueError(f"The memory under {corpus.root} has no recommendations for test {test_name}")
+        return corpus
+
     def _logged_task_template(self, results: list[dict]) -> str:
         """The template of the prompts this test sent: tool mode's own, unless every request fell back to the whole
         text, which is sent in the test's task_template."""
@@ -233,6 +250,8 @@ class NoLiMa_Tester:
             return self.task_template
         if results and all((res.get("rag") or {}).get("fallback") == "whole_text" for res in results):
             return self.task_template
+        if self.memory is not None:
+            return memory_task_template(search_task_template(self.rag))
         return search_task_template(self.rag)
 
     def _evaluate_response(self, response: str, gold_answers = None) -> int:
@@ -283,6 +302,8 @@ class NoLiMa_Tester:
         haystack = {"haystack": text} if self.rag.full_text else {}
         user_prompt = search_task_template(self.rag).format(max_searches=self.rag.max_searches, question=question,
                                                              **haystack)
+        if self.memory is not None:
+            user_prompt = memory_prompt(self.memory, self.test_name, user_prompt)
         async for attempt in AsyncRetrying(reraise=True, wait=SEARCH_RETRY_WAIT, stop=SEARCH_RETRY_STOP,
                                            retry=retry_if_exception(_is_rate_limited)):
             with attempt:
@@ -350,6 +371,9 @@ class NoLiMa_Tester:
             outputs["rag"] = {**self.rag.logged(), "retriever": dict(RETRIEVERS[self.rag.method])}
             if self.embedder is not None:
                 outputs["rag"]["embedding_config"] = self.embedder.logged_config
+            if self.memory is not None:
+                outputs["rag"]["memory_fold"] = self.memory.meta["held_out_family"]
+                outputs["rag"]["memory_fingerprint"] = self.memory.fingerprint
         # Logged so the report can show the settings the results were produced with
         outputs["model_config"] = self.logged_model_config
         results_path = os.path.join(self.results_dir, f"{self.eval_name}.json")

@@ -187,6 +187,25 @@ def test_report_shows_a_configured_search_template():
     assert "`max_searches` = 10, `search_task_template` = custom (see `task_template`), `chunk_size` = 1000" in report
 
 
+def test_report_shows_the_memory():
+    data = search_data()
+    data["rag"] |= {"memory": "./results/memory/wikitrace_run/", "memory_mode": "insights", "max_reads": 5,
+                    "memory_fold": "0401", "memory_fingerprint": "abc"}
+    loaded = [("x.json", data)]
+    report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"])
+    assert "`max_searches` = 10, `memory` = wikitrace_run (insights), `chunk_size` = 1000" in report
+
+
+def test_the_folds_of_one_memory_run_count_as_one_rag_setting():
+    folds = []
+    for fold in ("0401", "0402"):
+        data = search_data()
+        data["rag"] |= {"memory": "m", "memory_mode": "insights", "max_reads": 5,
+                        "memory_fold": fold, "memory_fingerprint": fold * 16}
+        folds.append((f"{fold}.json", data))
+    assert next(iter(summarize_runs(folds).values()))["n_rag_settings"] == 1
+
+
 def test_whole_text_requests_are_left_out_of_the_search_columns():
     data = search_data()
     whole = data["results"][1]

@@ -139,3 +139,26 @@ def search_model(tmp_path):
     model = build_search_model(OPENROUTER_CONFIG, RequestCache(str(tmp_path / "cache")),
                                inner_transport=httpx.MockTransport(handler))
     return model, bodies
+
+
+MEMORY_TEST = "0401Inv_T04_C02_onehop"
+
+
+def write_fold(root, held_out="0401", tests=(MEMORY_TEST,), meta_family=None):
+    """Writes a small WikiTrace fold at `root`: two runs of other families, one insight each, and the recommendations of
+    `tests`. Its insight texts name the held-out family, so a prompt shows which fold it was built from."""
+    from wikitrace.store import Insight, Step, write_corpus
+    steps = [Step("step-0003", "0402Inv_T01_C01_onehop", "0402", "Which character has been to Dresden?", True, 4000, "/r.json", 3),
+             Step("step-0017", "0403Inv_T01_C01_onehop", "0403", "Which character has been to Frankfurt?", False, 4000, "/r.json", 17)]
+    system = {"role": "system", "content": "You are helpful."}
+    traces = {s.step_id: [system, {"role": "user", "content": s.question}, {"role": "assistant", "content": "Yuki"}] for s in steps}
+    insight = {"title": "Search the place", "guideline": "Query the place.", "applicability": "Where questions."}
+    compilations = {
+        "step-0003": {"title": "Found it", "description": "Searched.", "candidate_insights": [insight],
+                      "key_decisions": [{"decision": "Searched", "support": "It matched"}]},
+        "step-0017": {"title": "Missed it", "description": "Searched.", "candidate_insights": [insight],
+                      "failure_causes": [{"decision": "Searched", "support": "It did not match"}]}}
+    insights = [Insight("insight-0001", f"Search the place without {held_out}", f"Query the place; fold {held_out}.", "Where questions.", "step-0003", "success"),
+                Insight("insight-0002", "Do not search the building", f"Skip it; fold {held_out}.", "Never.", "step-0017", "failure")]
+    write_corpus(str(root), steps, traces, compilations, insights, {t: ["step-0003", "step-0017"] for t in tests},
+                 {"held_out_family": meta_family or held_out})

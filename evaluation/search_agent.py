@@ -27,6 +27,7 @@ SEARCH_TOOL_DESCRIPTION = "Search the book. Returns the {top_k} passages that be
 EMPTY_QUERY_RESULT = "Empty query: give a few words to search for."
 SEARCH_BUDGET_SPENT = "No searches left. Answer the question with what you have found."
 PASSAGE_SEPARATOR = "\n\n"
+MEMORY_PROMPT_SEPARATOR = "\n\n"
 
 
 def search_task_template(config: RAGConfig) -> str:
@@ -34,6 +35,24 @@ def search_task_template(config: RAGConfig) -> str:
     if config.search_task_template is not None:
         return config.search_task_template
     return FULL_TEXT_SEARCH_TASK_TEMPLATE if config.full_text else SEARCH_TASK_TEMPLATE
+
+
+def memory_prompt(corpus, test_name: str, question_prompt: str) -> str:
+    """The first user message of a memory run: the fold's insights, which are the same for every test and so form the
+    prefix the provider caches, then the past runs recommended for this test, then the unchanged question prompt."""
+    from wikitrace.prompts import memory_block, render_recommendation   # wikitrace.prompts imports this module
+    if test_name not in corpus.recommendations:
+        raise ValueError(f"The memory under {corpus.root} has no recommendations for test {test_name}")
+    episodes = {step.step_id: step for step in corpus.steps}
+    recommended = render_recommendation(corpus.recommendations[test_name], corpus.insights, episodes)
+    return MEMORY_PROMPT_SEPARATOR.join([memory_block(corpus.insights), recommended, question_prompt])
+
+
+def memory_task_template(template: str) -> str:
+    """`memory_prompt`'s text as a template, as result files log it: the insights, which are about 40K tokens, stay a
+    `{insights}` slot in the memory block (recoverable from the file's memory_fold and memory_fingerprint)."""
+    from wikitrace.prompts import MEMORY_BLOCK
+    return MEMORY_PROMPT_SEPARATOR.join([MEMORY_BLOCK, "{recommended}", template])
 
 
 class SearchSession:

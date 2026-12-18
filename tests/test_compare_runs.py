@@ -126,8 +126,8 @@ def test_table_shows_the_interval_and_unmatched_requests(tmp_path):
     rows = compare(str(tmp_path / "base"), str(tmp_path / "new"))
     assert rows[1000]["diff_ci"] is not None
     table = format_table(rows)
-    assert "| 95% CI of Δ | Unmatched requests (base / new) |" in table
-    assert table.splitlines()[2].endswith("| 0 / 0 | [+50.0, +100.0] | 2 / 0 |")
+    assert "| 95% CI of Δ | Unmatched requests (base / new) | Names seen only in memory (base / new) |" in table
+    assert table.splitlines()[2].endswith("| 0 / 0 | [+50.0, +100.0] | 2 / 0 | – / – |")
 
 
 def test_row_without_pairs_has_no_interval(tmp_path):
@@ -161,3 +161,103 @@ def test_file_level_sign_test_counts_each_result_file_once(tmp_path):
     assert row["files_better"] == 1 and row["files_worse"] == 1
     assert row["file_p"] == 1.0
     assert "| 12 | 3 | 0.035 | 1 / 1 (1.000) |" in format_table(rows)
+
+
+# ---------------------------------------------------------------- names seen only in the memory
+
+@pytest.fixture
+def memory_runs(make_tester, fake_embedder, search_model, tmp_path):
+    """A memory-tool run without a memory and one with, over the same placements, as run_tests.py writes them."""
+    from conftest import MEMORY_TEST, SEARCH_RAG, write_fold
+    import dataclasses
+    write_fold(tmp_path / "memory" / "0401")
+    model, _ = search_model
+    make_tester(str(tmp_path / "base" / "CL1K" / MEMORY_TEST), rag=SEARCH_RAG, search_model=model, test_name=MEMORY_TEST).evaluate()
+    rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
+    make_tester(str(tmp_path / "new" / "CL1K" / MEMORY_TEST), rag=rag, search_model=model, test_name=MEMORY_TEST).evaluate()
+    return tmp_path / "base", tmp_path / "new"
+
+
+def rewrite_results(run_dir, change):
+    (path,) = run_dir.rglob("*.json")
+    data = json.loads(path.read_text())
+    for res in data["results"]:
+        change(res)
+    path.write_text(json.dumps(data))
+    return data
+
+
+def test_memory_name_answers_counts_names_seen_only_in_memory(memory_runs):
+    base_dir, new_dir = memory_runs
+
+    def answer_yuki(res):   # a wrong answer for the placements whose character is someone else
+        res["response"], res["metric"] = "Yuki", int(res["selected_character"] == "Yuki")
+
+    rewrite_results(base_dir, answer_yuki)
+    data = rewrite_results(new_dir, answer_yuki)
+    others = [res for res in data["results"] if res["selected_character"] != "Yuki"]
+    assert others and len(others) < len(data["results"])   # the test needs both kinds of placement
+    row = compare(str(base_dir), str(new_dir))[200]
+    # Yuki is in the fold's raw traces, and in no passage of an episode whose needle names someone else.
+    # The base run has no memory, so there is nothing to count.
+    assert row["base_names"] is None and row["new_names"] == len(others)
+    assert format_table({200: row}).splitlines()[2].endswith(f"| – / {len(others)} |")
+
+
+def test_a_name_in_a_retrieved_passage_is_not_counted(memory_runs):
+    base_dir, new_dir = memory_runs
+    # Every answer is wrong and names the character the needle holds (so a passage holds it too): none comes from memory
+    data = rewrite_results(new_dir, lambda res: res.update(response=res["selected_character"], metric=0))
+    assert all(res["rag"]["needle_retrieved"] for res in data["results"])
+    assert compare(str(base_dir), str(new_dir))[200]["new_names"] == 0
+
+
+def test_a_name_that_is_not_in_the_memory_is_not_counted(memory_runs):
+    base_dir, new_dir = memory_runs
+    rewrite_results(new_dir, lambda res: res.update(response="Stuart", metric=0))   # only Yuki is in the fold's files
+    assert compare(str(base_dir), str(new_dir))[200]["new_names"] == 0
+
+
+def test_names_are_whole_words(memory_runs):
+    base_dir, new_dir = memory_runs
+    rewrite_results(new_dir, lambda res: res.update(response="Yukimura", metric=0))
+    assert compare(str(base_dir), str(new_dir))[200]["new_names"] == 0
+
+
+def test_a_rebuilt_haystack_with_another_chunk_count_is_refused(memory_runs):
+    base_dir, new_dir = memory_runs
+
+    def change(res):
+        res["response"], res["metric"] = "Yuki", 0
+        res["rag"]["n_chunks"] += 1
+
+    rewrite_results(new_dir, change)
+    with pytest.raises(ValueError, match="n_chunks"):
+        compare(str(base_dir), str(new_dir))
+
+
+def test_runs_without_a_memory_need_no_books_or_tokenizer(tmp_path, monkeypatch):
+    import builtins
+    real_import = builtins.__import__
+
+    def refuse(name, *args, **kwargs):
+        if name in ("traces", "async_api_connector", "data.book_haystack"):
+            raise AssertionError(f"imported {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", refuse)
+    write_result(tmp_path / "base", [1, 0])
+    write_result(tmp_path / "new", [1, 1])
+    row = compare(str(tmp_path / "base"), str(tmp_path / "new"))[1000]
+    assert row["base_names"] is None and row["new_names"] is None
+
+
+def test_the_haystack_dir_replaces_the_logged_haystack_path(memory_runs, tmp_path):
+    base_dir, new_dir = memory_runs
+    rewrite_results(new_dir, lambda res: res.update(response="Yuki", metric=0))
+    (tmp_path / "books").mkdir()
+    (tmp_path / "books" / "book.txt").write_text((tmp_path / "book.txt").read_text())
+    (tmp_path / "book.txt").unlink()   # the logged path no longer exists
+    with pytest.raises(FileNotFoundError):
+        compare(str(base_dir), str(new_dir))
+    assert compare(str(base_dir), str(new_dir), haystack_dir=str(tmp_path / "books"))[200]["new_names"] > 0
