@@ -1,7 +1,19 @@
+import asyncio
+import json
+import re
+
+import httpx
+import numpy as np
 import pytest
 
 import async_api_connector
+import async_evaluate
 from async_api_connector import APIConnector
+from async_evaluate import NoLiMa_Tester
+from rag import RAGConfig
+from request_cache import RequestCache
+from search_agent import build_search_model
+from test_search_agent import completion
 
 
 class CharTokenizer:
@@ -35,3 +47,95 @@ def make_connector(fake_tiktoken):
         )
 
     return make
+
+
+MODEL_CONFIG = {
+    "model": "test/model",
+    "api_key": "sk-test-secret",
+    "api_url": "http://localhost:1/v1",
+    "api_provider": "vllm",
+    "max_tokens": 10,
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "timeout": 1,
+    "max_retries": 0,
+    "tokenizer_type": "tiktoken",
+    "tokenizer_model": "char",
+}
+
+
+@pytest.fixture
+def make_tester(tmp_path, fake_tiktoken):
+    configs_dir = tmp_path / "model_configs"
+    configs_dir.mkdir()
+    (configs_dir / "fake.json").write_text(json.dumps(MODEL_CONFIG))
+    book = tmp_path / "book.txt"
+    book.write_text("".join(f"Line {i} of the book.\n" for i in range(300)))
+    # evaluate() uses asyncio.get_event_loop(); earlier tests' asyncio.run() leaves no current loop
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    def make(results_dir, **overrides):
+        kwargs = dict(
+            model_name="fake",
+            model_configs_dir=str(configs_dir),
+            needle="Actually, {CHAR} lives next to the Kiasma museum.",
+            haystack_path=str(book),
+            results_dir=results_dir,
+            retrieval_question="Which character has been to Helsinki?",
+            character_set=json.dumps(["Yuki", "Stuart"]),
+            system_prompt="",
+            use_default_system_prompt=True,
+            task_template="{haystack}\n\nQuestion: {question}",
+            context_length=200,
+            document_depth_percent_intervals=3,
+            metric="contains",
+            test_name="t",
+            request_cache_dir=str(tmp_path / "cache"),
+        )
+        kwargs.update(overrides)
+        return NoLiMa_Tester(**kwargs)
+
+    yield make
+    loop.close()
+    asyncio.set_event_loop(None)
+
+
+class KiasmaEmbedder:
+    logged_config = {"model": "fake/embedding"}
+
+    async def embed(self, texts):
+        vectors = np.array([[float("Kiasma" in t or "Helsinki" in t), 0.1] for t in texts])
+        return vectors, {"texts_sent": len(texts), "cache_hits": 0, "tokens": 10 * len(texts), "cost": None}
+
+
+@pytest.fixture
+def fake_embedder(monkeypatch):
+    monkeypatch.setattr(async_evaluate, "load_embedder", lambda *args, **kwargs: KiasmaEmbedder())
+
+
+OPENROUTER_CONFIG = {**MODEL_CONFIG, "api_url": "https://openrouter.ai/api/v1"}
+# 100-token chunks of the 200-token haystack: more chunks than top_k, so the model searches (fewer would give it the whole text)
+SEARCH_RAG = RAGConfig(mode="tool", chunk_size=100, chunk_overlap=60, top_k=2)
+
+
+@pytest.fixture
+def search_model(tmp_path):
+    """An OpenRouter model config for the tester, and a search model over a MockTransport that records request bodies.
+    The script searches once, then answers with the passage ids the search returned."""
+    (tmp_path / "model_configs" / "fake.json").write_text(json.dumps(OPENROUTER_CONFIG))
+    bodies = []
+
+    async def handler(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        await asyncio.sleep(0.01)   # like network latency: the other placements send their first turn meanwhile
+        tool_messages = [m for m in body["messages"] if m["role"] == "tool"]
+        if not tool_messages:
+            return httpx.Response(200, json=completion(calls=["Kiasma"]))
+        ids = re.findall(r"\[passage (\d+)\]", tool_messages[-1]["content"])
+        return httpx.Response(200, json=completion(f"Yuki, from passages {' '.join(ids)}"))
+
+    model = build_search_model(OPENROUTER_CONFIG, RequestCache(str(tmp_path / "cache")),
+                               inner_transport=httpx.MockTransport(handler))
+    return model, bodies

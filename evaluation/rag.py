@@ -159,7 +159,7 @@ def _cosine(query: np.ndarray, matrix: np.ndarray) -> np.ndarray:
     return np.divide(dots, norms, out=np.zeros(len(matrix)), where=norms > 0)
 
 
-def _chunk(text: str, config: RAGConfig, encode: Callable, decode: Callable) -> tuple[list, list, list[str]]:
+def chunk_text(text: str, config: RAGConfig, encode: Callable, decode: Callable) -> tuple[list, list, list[str]]:
     """The tokens of `text`, its chunk spans and the decoded chunks."""
     tokens = encode(text)
     spans = chunk_spans(len(tokens), config.chunk_size, config.chunk_overlap)
@@ -199,9 +199,9 @@ async def build_index(text: str, config: RAGConfig, encode: Callable, decode: Ca
     for a thread-safe tokenizer that releases the GIL (`APIConnector.encode_in_thread`).
     """
     if encode_in_thread:
-        tokens, spans, chunks = await asyncio.to_thread(_chunk, text, config, encode, decode)
+        tokens, spans, chunks = await asyncio.to_thread(chunk_text, text, config, encode, decode)
     else:
-        tokens, spans, chunks = _chunk(text, config, encode, decode)
+        tokens, spans, chunks = chunk_text(text, config, encode, decode)
     ranked = len(chunks) > config.top_k
     vectors, usage = None, _zero_usage()
     if config.uses_embeddings and ranked:
