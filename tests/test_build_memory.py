@@ -1,0 +1,291 @@
+import asyncio
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import build_memory
+from build_memory import CompilationError, build, compile_step, recommend, select_steps
+from request_cache import RequestCache, request_key
+from wikitrace.store import Step, family, load_corpus
+
+TRACE = [{"role": "system", "content": "sys"}, {"role": "user", "content": "task"},
+         {"role": "assistant", "content": "Yuki"}]
+
+
+def write_result(root, test, haystack, length, outcomes, fallback_at=(), no_turns_at=()):
+    """A result file of one test, haystack and length: one episode per outcome (1 or 0)."""
+    results = []
+    for i, metric in enumerate(outcomes):
+        results.append({"metric": metric, "selected_character": "Yuki",
+                        "turns": [] if i in no_turns_at else [{"request_hash": f"h{i}"}],
+                        "rag": {"fallback": "whole_text"} if i in fallback_at else {"mode": "tool"}})
+    folder = Path(root) / f"CL{length // 1000}K" / test
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"m_{haystack}_CL{length}.json").write_text(json.dumps({
+        "test_name": test, "retrieval_question": f"Which character has been to {test}?", "context_length": length,
+        "haystack_path": f"../data/haystack/{haystack}.txt", "results": results}))
+
+
+def compilation(outcome=True, n_insights=2):
+    key = "key_decisions" if outcome else "failure_causes"
+    return {"title": "A case", "description": "One sentence.",
+            key: [{"decision": "searched the place", "support": "found the passage"}],
+            "candidate_insights": [{"title": f"Insight {n}", "guideline": "Search the exact words.",
+                                    "applicability": "Always."} for n in range(n_insights)]}
+
+
+class FakeConnector:
+    """Answers each compile request with `reply`, or a function of the user message; records the calls."""
+    model_config = {"max_tokens": 8192, "temperature": 0.0, "top_p": 1.0}
+    encode = decode = staticmethod(lambda text: text)
+
+    def __init__(self, reply=None):
+        self.reply = reply
+        self.calls = []
+
+    async def generate_response(self, system_prompt, user_prompt, max_tokens=100, temperature=0.0, top_p=1.0,
+                                add_default_system_prompt=True):
+        self.calls.append({"system": system_prompt, "user": user_prompt, "default": add_default_system_prompt,
+                           "max_tokens": max_tokens})
+        reply = self.reply(user_prompt) if callable(self.reply) else self.reply
+        text = reply if isinstance(reply, str) else json.dumps(reply)
+        return {"response": text, "finish_reason": "stop", "cost": 0.001, "request_cache_hit": False,
+                "request_hash": f"hash{len(self.calls)}"}
+
+
+async def fake_embed(texts):
+    """Vectors that put questions mentioning the same word close together."""
+    words = ["a", "b", "c", "d"]
+    return np.array([[float(w in t) + 0.01 for w in words] for t in texts]), {"cost": None}
+
+
+def step(step_id="step-0001", test="0401Inv_T01_C02_onehop", outcome=True):
+    return Step(step_id, test, family(test), f"Which character has been to {test}?", outcome, 4000, "x.json", 0)
+
+
+# ---------------------------------------------------------------- select_steps
+
+def test_select_steps_balances_outcomes_and_skips_fallbacks(tmp_path):
+    write_result(tmp_path, "0401Inv_T01_C02_onehop", "book_1", 4000, [1, 1, 1, 0], fallback_at=(3,))
+    write_result(tmp_path, "0401Inv_T01_C02_onehop", "book_1", 16000, [0, 0, 1, 0], no_turns_at=(2,))
+    write_result(tmp_path, "0401Inv_T01_C02_onehop", "book_1", 8000, [0, 0])   # a length that was not asked for
+    steps = select_steps(str(tmp_path), [4000, 16000], per_test=2, seed=0)
+    assert sorted(s.outcome for s in steps) == [False, True]
+    assert {s.length for s in steps} == {4000, 16000}
+    assert all(s.index not in (3,) or s.length == 16000 for s in steps)
+    assert [s.step_id for s in steps] == ["step-0001", "step-0002"]
+    assert all(s.source.endswith(".json") and not Path(s.source).is_absolute() for s in steps)
+    assert all(s.family == "0401" and s.question == f"Which character has been to {s.test_name}?" for s in steps)
+
+
+def test_select_steps_takes_what_exists_when_one_outcome_is_missing(tmp_path):
+    write_result(tmp_path, "0402Inv_T01_C02_onehop", "book_1", 4000, [1, 1, 1])
+    steps = select_steps(str(tmp_path), [4000], per_test=2, seed=0)
+    assert [s.outcome for s in steps] == [True, True]
+
+
+def test_select_steps_is_deterministic_and_each_test_is_independent(tmp_path):
+    for test in ("0401Inv_T01_C02_onehop", "0402Inv_T02_C02_onehop"):
+        for haystack in ("book_1", "book_2"):
+            for length in (4000, 16000):
+                write_result(tmp_path, test, haystack, length, [1, 0, 1, 0, 1, 0])
+    first = select_steps(str(tmp_path), [4000, 16000], per_test=4, seed=3)
+    assert select_steps(str(tmp_path), [4000, 16000], per_test=4, seed=3) == first
+    write_result(tmp_path, "0401Inv_T00_C02_onehop", "book_1", 4000, [1, 0, 1, 0])
+    again = select_steps(str(tmp_path), [4000, 16000], per_test=4, seed=3)
+    pick = lambda steps, test: [(s.source, s.index) for s in steps if s.test_name == test]
+    assert pick(again, "0402Inv_T02_C02_onehop") == pick(first, "0402Inv_T02_C02_onehop")
+    assert pick(again, "0401Inv_T01_C02_onehop") == pick(first, "0401Inv_T01_C02_onehop")
+
+
+def test_select_steps_does_not_tie_outcome_to_length(tmp_path):
+    for n in range(12):
+        for length in (4000, 16000):
+            write_result(tmp_path, f"0401Inv_T{n:02d}_C02_onehop", "book_1", length, [1, 0])
+    steps = select_steps(str(tmp_path), [4000, 16000], per_test=2, seed=0)
+    assert all({s.length for s in steps if s.test_name == t} == {4000, 16000} for t in {s.test_name for s in steps})
+    assert {s.length for s in steps if s.outcome} == {4000, 16000}
+
+
+# ---------------------------------------------------------------- compile_step
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_compile_step_returns_the_compilation_and_passes_the_compiler_system_prompt():
+    connector = FakeConnector(compilation())
+    result = run(compile_step(step(), TRACE, connector))
+    assert result["title"] == "A case" and len(result["candidate_insights"]) == 2
+    (call,) = connector.calls
+    assert call["default"] is False and call["max_tokens"] == 8192
+    assert "expert in answering questions about a book" in call["system"]
+
+
+def test_compiler_system_prompt_reaches_the_request(make_connector, tmp_path, monkeypatch):
+    connector = make_connector(RequestCache(str(tmp_path / "cache")))
+    connector.model_config.update(max_tokens=50, temperature=0.0, top_p=1.0)
+    sent = []
+
+    async def send(request):
+        sent.append(request)
+        return {"response": json.dumps(compilation()), "finish_reason": "stop"}
+
+    monkeypatch.setattr(connector, "_send", send)
+    run(compile_step(step(), TRACE, connector))
+    assert sent[0]["messages"][0]["role"] == "system"
+    assert "expert in answering questions about a book" in sent[0]["messages"][0]["content"]
+    assert sent[0]["max_tokens"] == 50
+
+
+def test_compile_step_tolerates_a_json_fence_only():
+    fenced = "```json\n" + json.dumps(compilation()) + "\n```"
+    assert run(compile_step(step(), TRACE, FakeConnector(fenced)))["title"] == "A case"
+    with pytest.raises(CompilationError):
+        run(compile_step(step(), TRACE, FakeConnector("Here it is: " + json.dumps(compilation()))))
+
+
+def test_more_than_three_insights_are_cut_to_three():
+    result = run(compile_step(step(), TRACE, FakeConnector(compilation(n_insights=5))))
+    assert [i["title"] for i in result["candidate_insights"]] == ["Insight 0", "Insight 1", "Insight 2"]
+
+
+def test_unparsable_compiler_output_raises_with_the_step():
+    with pytest.raises(CompilationError, match=r"step-0007.*hash1"):
+        run(compile_step(step("step-0007"), TRACE, FakeConnector("not json at all")))
+
+
+@pytest.mark.parametrize("break_it", [
+    lambda c: c.pop("title"),
+    lambda c: c.update(description=" "),
+    lambda c: c.pop("key_decisions"),
+    lambda c: c.update(key_decisions=[{"decision": "x"}]),
+    lambda c: c.pop("candidate_insights"),
+    lambda c: c["candidate_insights"][0].update(guideline=""),
+    lambda c: c["candidate_insights"][0].update(applicability=3),
+])
+def test_incomplete_compilations_raise(break_it):
+    broken = compilation()
+    break_it(broken)
+    with pytest.raises(CompilationError, match="step-0001"):
+        run(compile_step(step(), TRACE, FakeConnector(broken)))
+
+
+def test_a_failed_run_needs_failure_causes():
+    with pytest.raises(CompilationError):
+        run(compile_step(step(outcome=False), TRACE, FakeConnector(compilation(outcome=True))))
+    assert run(compile_step(step(outcome=False), TRACE, FakeConnector(compilation(outcome=False))))["failure_causes"]
+
+
+def test_a_reply_cut_off_by_max_tokens_raises():
+    class Cut(FakeConnector):
+        async def generate_response(self, *args, **kwargs):
+            return {**await super().generate_response(*args, **kwargs), "finish_reason": "length"}
+
+    with pytest.raises(CompilationError, match="length"):
+        run(compile_step(step(), TRACE, Cut(compilation())))
+
+
+# ---------------------------------------------------------------- recommend
+
+def test_recommend_returns_the_three_nearest_with_ties_by_step_id():
+    steps = [step("step-0004"), step("step-0002"), step("step-0003"), step("step-0001")]
+    steps = [Step(s.step_id, s.test_name, s.family, q, s.outcome, 4000, "x", 0)
+             for s, q in zip(steps, ["a b", "a", "a", "c"])]
+    assert run(recommend("a", steps, fake_embed)) == ["step-0002", "step-0003", "step-0004"]
+    assert run(recommend("a", steps[:2], fake_embed)) == ["step-0002", "step-0004"]
+
+
+# ---------------------------------------------------------------- build
+
+FAMILIES = ["0401", "0402", "0405"]
+
+
+@pytest.fixture
+def source(tmp_path):
+    root = tmp_path / "run"
+    for fam in FAMILIES:
+        for t in (1, 2):
+            write_result(root, f"{fam}Inv_T0{t}_C02_onehop", "book_1", 4000, [1, 0])
+    (tmp_path / "book_1.txt").write_text("a book")
+    return root
+
+
+@pytest.fixture
+def rebuilt(monkeypatch):
+    calls = []
+
+    def rebuild(data, i, cache_dir, encode, decode, haystack):
+        calls.append((data["test_name"], i, cache_dir))
+        return TRACE
+
+    monkeypatch.setattr(build_memory, "rebuild_trace", rebuild)
+    return calls
+
+
+def do_build(source, tmp_path, connector, **kwargs):
+    options = dict(source_dir=str(source), name="mem", out_dir=str(tmp_path / "out"), lengths=[4000], per_test=2,
+                   seed=0, connector=connector, embed=fake_embed, haystack_dir=str(tmp_path),
+                   trace_cache_dir=str(tmp_path / "trace_cache"), compiler_meta={"model": "m"})
+    options.update(kwargs)
+    return run(build(**options))
+
+
+def test_fold_never_contains_its_own_family(source, tmp_path, rebuilt):
+    connector = FakeConnector(lambda user: compilation(outcome="correct" in user))
+    folds = do_build(source, tmp_path, connector)
+    assert sorted(Path(f).name for f in folds) == FAMILIES
+    for fold in folds:
+        held_out = Path(fold).name
+        corpus = load_corpus(fold)
+        assert corpus.steps and all(s.family != held_out for s in corpus.steps)
+        assert set(corpus.recommendations) == {f"{held_out}Inv_T01_C02_onehop", f"{held_out}Inv_T02_C02_onehop"}
+        kept = {s.step_id for s in corpus.steps}
+        assert all(set(r) <= kept for r in corpus.recommendations.values())
+        assert all(i.source_step in kept for i in corpus.insights)
+        for path in Path(fold).rglob("*"):
+            if path.is_file():
+                assert set(re.findall(r"step-\d{4}", path.read_text())) <= kept, path
+
+
+def test_each_step_is_compiled_once_across_folds(source, tmp_path, rebuilt):
+    connector = FakeConnector(lambda user: compilation(outcome="correct" in user))
+    folds = do_build(source, tmp_path, connector)
+    assert len(connector.calls) == 12 and len(rebuilt) == 12
+    # one run has the same id and the same insights in every fold
+    by_fold = [{s.step_id: s for s in load_corpus(f).steps} for f in folds]
+    assert all(a[k] == b[k] for a in by_fold for b in by_fold for k in a if k in b)
+    insights = [{i.insight_id: i for i in load_corpus(f).insights} for f in folds]
+    assert all(a[k] == b[k] for a in insights for b in insights for k in a if k in b)
+
+
+def test_trace_cache_is_only_read_and_meta_has_no_dates_or_paths(source, tmp_path, rebuilt):
+    connector = FakeConnector(lambda user: compilation(outcome="correct" in user))
+    (fold, *_) = do_build(source, tmp_path, connector)
+    assert {cache for _, _, cache in rebuilt} == {str(tmp_path / "trace_cache")}
+    assert not (tmp_path / "trace_cache").exists()
+    meta = load_corpus(fold).meta
+    assert meta["name"] == "mem" and meta["source"] == "run" and meta["lengths"] == [4000]
+    assert meta["held_out_family"] == Path(fold).name and meta["compiler"] == {"model": "m"}
+    assert str(tmp_path) not in json.dumps(meta)
+
+
+def test_build_refuses_an_occupied_folder_before_compiling(source, tmp_path, rebuilt):
+    taken = tmp_path / "out" / "mem" / "0402"
+    taken.mkdir(parents=True)
+    (taken / "x").write_text("x")
+    connector = FakeConnector(compilation())
+    with pytest.raises(FileExistsError, match="0402"):
+        do_build(source, tmp_path, connector)
+    assert connector.calls == [] and rebuilt == []
+
+
+def test_failed_compilations_are_raised_after_the_others_finish_and_nothing_is_written(source, tmp_path, rebuilt):
+    connector = FakeConnector(lambda user: "garbage" if "0402" in user else compilation(outcome="correct" in user))
+    with pytest.raises(CompilationError, match=r"(?s)4 of 12.*step-0005.*step-0008"):
+        do_build(source, tmp_path, connector)
+    assert len(connector.calls) == 12
+    assert not (tmp_path / "out").exists()

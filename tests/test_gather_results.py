@@ -243,3 +243,13 @@ def test_search_examples_are_reproducible_and_skip_whole_text_requests():
     assert [e["searches"][0]["query"] for e in first] == ["a"]
     assert summarize_runs(loaded, n_examples=0)["run"]["search_examples"] == []
     assert "### Search examples" not in build_report(summarize_runs(loaded, n_examples=0), summarize_models(loaded), ["results"])
+
+
+def test_load_result_files_skips_memory_folders(tmp_path):
+    (tmp_path / "run" / "CL1K" / "t").mkdir(parents=True)
+    (tmp_path / "run" / "CL1K" / "t" / "x.json").write_text(json.dumps(result_data()))
+    memory = tmp_path / "memory" / "mem" / "0401"
+    memory.mkdir(parents=True)
+    (memory / "corpus.json").write_text(json.dumps({"meta": {}, "steps": []}))
+    (memory / "recommendations.json").write_text("{}")
+    assert [os.path.basename(p) for p, _ in load_result_files(str(tmp_path))] == ["x.json"]
