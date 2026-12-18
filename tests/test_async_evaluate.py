@@ -418,10 +418,13 @@ def test_rate_limited_search_episode_is_retried_with_a_fresh_session(make_tester
 
 
 def test_sampled_run_keeps_the_full_runs_placements(make_tester, sent, tmp_path):
-    full = make_tester(str(tmp_path / "full"), document_depth_percent_intervals=5, seed=7).evaluate()
-    sampled = make_tester(str(tmp_path / "sampled"), document_depth_percent_intervals=5, seed=7,
-                          depth_sample=2, depth_sample_seed=3).evaluate()
+    # Many names, so a draw taken at the wrong moment cannot match the full run's by luck
+    names = json.dumps([f"Name{i}" for i in range(20)])
+    settings = dict(document_depth_percent_intervals=5, seed=7, character_set=names)
+    full = make_tester(str(tmp_path / "full"), **settings).evaluate()
+    sampled = make_tester(str(tmp_path / "sampled"), depth_sample=2, depth_sample_seed=3, **settings).evaluate()
     kept = sorted(sampled_depth_indices(5, 2, 3, 7))
+    assert kept != [0, 1]   # a prefix would hide draws shifted by skipping early
     assert len(sampled) == 2
     for result, index in zip(sampled, kept):
         assert result["placement_metadata"] == full[index]["placement_metadata"]
