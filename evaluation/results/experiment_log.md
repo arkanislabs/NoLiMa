@@ -87,6 +87,13 @@ From the memory tool runs at 8K. The question asks about a place, and the needle
 - **Without the hint:** `Spain visit trip abroad` returned the needle; answer `Katie` (right).
 - **With the hint:** queries such as `traveled to Spain visited Madrid Barcelona` and `I lived in Spain for a year`, none returned the needle; answer `Lexy` (wrong). In the inverted variant (`0408Inv_T04_C02_twohop2`, depth 32%), both runs found the needle, the hint run with its first query (`Spain`), but it then went on to looser queries such as `Spanish Civil War Spain lived abroad` and answered `Lexy` instead of `Gary`. The hint can lead the model away from a link it has already found.
 
+### Comments
+
+A good instruction changes a lot: a gain of 3-4 points looks solid. But there are two caveats:
+
+- **The hint is very generic, but it still reveals how NoLiMa was constructed:** a sentence with a fact is put in a random place in a text, and the question about it is written to resist lexical retrieval.
+- **The dataset is smaller than it looks.** A gain of 4 points over 7.5K examples seems solid at first, but these examples come from only 5 templates (each in two word orders). A gain of 4 points across 5 templates sounds less impressive. NoLiMa is synthetic, and with synthetic data it is easy to inflate the number of examples artificially.
+
 ### Reproduction details
 
 - **Runs:** `deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_hint_c1000_k1` (memory tool + hint), `..._rag_full_tool_hint_c1000_k1` (full context + memory tool + hint) and `..._hint` (full context + hint). Compared with `..._rag_tool_c1000_k1` and `..._rag_full_tool_c1000_k1` (2026-11-30 entry) and with `deepseek_v4.1_flash_1017_nothink_openrouter` (full context, 2026-11-24 entry).
