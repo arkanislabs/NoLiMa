@@ -8,7 +8,7 @@
 | Hypothesis (≤40 words) | On the [NoLiMa](https://arxiv.org/abs/2502.05167) dataset, RAG will be a poor baseline compared with putting the whole text in the context. | "Expect weak retrieval" in `docs/superpowers/plans/2026-11-23-rag-baseline.md`, line 35, at commit `7d1f30c` (before the runs); worded by Aleksandra Chrabrowa on 2026-12-18 |
 | Method or tests (≤60 words) | Split the haystack into 1,000-token chunks (200 overlap) and gave the model the top 3. Compared BM25, dense and hybrid retrieval with full context at 250-32K, and logged whether the needle chunk was retrieved. | Notes, "Full reproduction details" and "The three RAG variants" |
 | Results, including negative results (≤60 words) | **Is RAG a good baseline for long-context problems in the [NoLiMa](https://arxiv.org/abs/2502.05167) dataset?** No. All three retrievers do worse than giving the model the whole haystack from 4K up. At 32K the best RAG scores 28 vs 74 for the full context. Retrieval is what fails: when the needle's chunk is retrieved, the model answers about 90% of questions correctly, but even the best retriever finds it only 31% of the time at 32K. | Notes, "Research question", "Short answer" and TL;DR |
-| Conclusion and next step (≤40 words) | RAG is not a good baseline for long context here; retrieval is the bottleneck. Next step: keep hybrid RAG as the baseline and test a memory tool ([2026-11-30](../2026-11-30-memory-tool/record.md)). | Notes, Short answer and TL;DR; next step: the next experiment in `experiments/` |
+| Conclusion and next step (≤40 words) | RAG is not a good baseline for long context here; retrieval is the bottleneck. Next step: keep hybrid RAG as the RAG setup to compare against, and test a memory tool ([2026-11-30](../2026-11-30-memory-tool/record.md)). | Notes, Short answer and TL;DR; next step: the next experiment in `experiments/` |
 
 | Evidence pointers: PR, commits, files not cited above (≤60 words) |
 | --- |
@@ -33,7 +33,7 @@ Check out `c11f881`, run `make install` and `data/download_NoLiMa_data.sh`, and 
 
 **Short answer:** No.
 
-**TL;DR:** We put a simple RAG in front of DeepSeek V4.1 Flash (thinking off) and tried three retrievers. All three do worse than giving the model the whole haystack once the haystack no longer fits in the retrieved chunks (4K and up). At 32K the best RAG scores 28 vs 74 for the full context. Retrieval is what fails: when the needle's chunk is retrieved, the model answers about 90% of questions correctly at every length, but even the best retriever finds it only 31% of the time at 32K. We keep **hybrid RAG** as our baseline.
+**TL;DR:** We put a simple RAG in front of DeepSeek V4.1 Flash (thinking off) and tried three retrievers. All three do worse than giving the model the whole haystack once the haystack no longer fits in the retrieved chunks (4K and up). At 32K the best RAG scores 28 vs 74 for the full context. Retrieval is what fails: when the needle's chunk is retrieved, the model answers about 90% of questions correctly at every length, but even the best retriever finds it only 31% of the time at 32K. We keep **hybrid RAG** as the RAG setup to compare against.
 
 ### Full context vs three RAG variants
 
@@ -67,7 +67,7 @@ Notes:
 - **Up to 2K, RAG is the full-context run.** The haystack is at most 3 chunks, so all of it is retrieved and the requests are identical. That is also why every RAG run gets an effective length of 2K: it says nothing about retrieval.
 - **Retrieval is the bottleneck, not the model.** When the needle chunk is retrieved, the model answers about 90% correctly at every length. When it is missed, it scores 0.
 - **BM25 is no better than chance.** Its hit rates (66 / 35 / 19 / 10) are about what picking 3 chunks at random gives. This is NoLiMa's design at work.
-- **Hybrid ≈ dense.** BM25 adds nothing here, so hybrid follows the dense ranking. We still pick hybrid as the baseline: it is the standard simple RAG setup and does not depend on this benchmark's quirks. That hybrid is barely worse than dense even here, where BM25 is useless, shows that simple rank fusion of BM25 and dense is robust enough: a weak retriever does not drag the merged ranking down.
+- **Hybrid ≈ dense.** BM25 adds nothing here, so hybrid follows the dense ranking. We still pick hybrid as the RAG setup to compare against: it is the standard simple RAG setup and does not depend on this benchmark's quirks. That hybrid is barely worse than dense even here, where BM25 is useless, shows that simple rank fusion of BM25 and dense is robust enough: a weak retriever does not drag the merged ranking down.
 - **RAG is cheap.** The model always reads under 3K tokens, so the cost does not grow with context length.
 
 ### Full reproduction details
