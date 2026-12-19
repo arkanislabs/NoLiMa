@@ -26,6 +26,13 @@ from data.book_haystack import BookHaystack
 
 DEFAULT_TASK_TEMPLATE = "You will answer a question based on the following book snippet:\n\n{haystack}\n\nUse the information provided in the book snippet to answer the question. Your answer should be short and based on either explicitly stated facts or strong, logical inferences.\n\nQuestion: {question}\n\n Return only the final answer with no additional explanation or reasoning."
 
+
+def task_template_for(exp_config: dict, run_config_template: Optional[str]) -> str:
+    """The prompt of one experiment: the run config's task_template, else the needle set's, else the default."""
+    if run_config_template is not None:
+        return run_config_template
+    return exp_config.get("task_template", DEFAULT_TASK_TEMPLATE)
+
 class RunTally:
     """What a run has done so far, for the progress bar: spend, requests served from the cache and, in tool mode, searching."""
 
@@ -98,7 +105,7 @@ if __name__ == "__main__":
     parser.add_argument("--model_configs_dir", type=str, help="Directory containing model configurations")
     parser.add_argument('--needle_set_path', type=str, help='Path to a file containing the needle tests configuration')
     parser.add_argument('--haystack_dir', type=str, help='Directory containing the haystack files')
-    parser.add_argument("--task_template", type=str, help="Name of the model to test")
+    parser.add_argument("--task_template", type=Optional[str], default=None, help="Prompt with {haystack} and {question}, in place of the needle set's task_template")
     parser.add_argument("--use_default_system_prompt", type=bool, help="Use default system prompt")
     parser.add_argument("--parent_results_dir", type=str, help="Parent directory to save results")
     parser.add_argument("--context_length", type=int, help="Context length for the needle placement")
@@ -136,7 +143,7 @@ if __name__ == "__main__":
                 tests.append({
                     "test_name": exp_id+"_"+test_id+"_"+question_type,
                     "system_prompt": system_prompt,
-                    "task_template": DEFAULT_TASK_TEMPLATE if "task_template" not in exp_config else exp_config["task_template"],
+                    "task_template": task_template_for(exp_config, args.task_template),
                     "gold_answers": test["gold_answers"] if "gold_answers" in test else "",
                     "seed": args.base_seed + int(exp_id[:4])
                 })

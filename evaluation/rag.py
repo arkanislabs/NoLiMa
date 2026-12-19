@@ -41,6 +41,8 @@ class RAGConfig:
     max_searches: int = 10
     # The model also sees the whole haystack: inject mode adds the top-k chunks after it, tool mode offers the tool
     full_text: bool = False
+    # Tool mode's prompt in place of the built-in one: {max_searches}, {question} and, with full_text, {haystack}
+    search_task_template: Optional[str] = None
 
     def logged(self) -> dict:
         """The settings as written to result files; the tool-only ones are left out in `inject` mode, and `full_text`
@@ -50,6 +52,8 @@ class RAGConfig:
             del logged["mode"], logged["max_searches"]
         if not self.full_text:
             del logged["full_text"]
+        if self.search_task_template is None:
+            del logged["search_task_template"]
         return logged
 
     @property
@@ -73,6 +77,14 @@ class RAGConfig:
             raise ValueError(f"mode must be 'inject' or 'tool', got {self.mode!r}")
         if self.max_searches < 1:
             raise ValueError(f"max_searches must be >= 1, got {self.max_searches}")
+        if self.search_task_template is not None:
+            template = self.search_task_template
+            if self.mode != "tool":
+                raise ValueError("search_task_template needs mode 'tool': inject mode sends no search prompt")
+            if "{question}" not in template:
+                raise ValueError("search_task_template must contain {question}")
+            if ("{haystack}" in template) != self.full_text:
+                raise ValueError("search_task_template must contain {haystack} if and only if full_text is set")
 
 
 def chunk_spans(n_tokens: int, chunk_size: int, chunk_overlap: int) -> list[tuple[int, int]]:

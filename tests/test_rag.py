@@ -176,6 +176,20 @@ def test_rag_config_mode():
     assert RAGConfig(full_text=True).logged()["full_text"] is True
 
 
+def test_search_task_template_is_logged_only_when_set():
+    assert "search_task_template" not in RAGConfig(mode="tool").logged()
+    assert RAGConfig(mode="tool", search_task_template="Q: {question}").logged()["search_task_template"] == "Q: {question}"
+
+
+@pytest.mark.parametrize("kwargs", [dict(search_task_template="Q: {question}"),   # inject mode sends no search prompt
+                                    dict(mode="tool", search_task_template="no question"),
+                                    dict(mode="tool", search_task_template="{haystack} Q: {question}"),
+                                    dict(mode="tool", full_text=True, search_task_template="Q: {question}")])
+def test_search_task_template_must_fit_the_mode(kwargs):
+    with pytest.raises(ValueError):
+        RAGConfig(**kwargs)
+
+
 def test_rank_chunks_matches_retrieve_context():
     text = FILLER + NEEDLE + "\n" + FILLER
 
