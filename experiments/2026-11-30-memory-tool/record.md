@@ -8,7 +8,7 @@
 | Hypothesis (≤40 words) | A memory tool helps on [NoLiMa](https://arxiv.org/abs/2502.05167), either instead of the haystack or next to it. | Notes, "Research question", reworded as a statement on 2026-12-18, after the runs |
 | Method or tests (≤60 words) | Gave the model a `search` tool (1 chunk per call, up to 5 calls), instead of the haystack or next to it. Compared with full context, RAG top 3, and full context + RAG top 3 at 250-16K. Logged searches and whether they returned the needle. | Notes, "Full reproduction details" and "Full context vs RAG vs the memory tool" |
 | Results, including negative results (≤60 words) | Used instead of the haystack, the memory tool is no better than our RAG top 3 baseline. With full context + memory tool, the model almost never searches and does worse than full context. Full context + RAG top 3 is the only setup that comes close to full context, and it sometimes beats it, but it costs 75% more. | Notes, TL;DR |
-| Conclusion and next step (≤40 words) | The memory tool does not help: the model searches with the question's words, not the needle's. Only full context + RAG top 3 comes close to full context. Next step: apply the WikiTrace paper (arXiv 2611.14320) to NoLiMa. | Notes, Short answer and TL;DR; next step given by the team on 2026-12-18 |
+| Conclusion and next step (≤40 words) | The memory tool does not help: the model searches with the question's words, not the needle's. Only full context + RAG top 3 comes close to full context. Next step: apply the [WikiTrace paper](https://arxiv.org/html/2611.14320v1) to NoLiMa. | Notes, Short answer and TL;DR; next step given by the team on 2026-12-18 |
 
 | Evidence pointers: PR, commits, files not cited above (≤60 words) |
 | --- |

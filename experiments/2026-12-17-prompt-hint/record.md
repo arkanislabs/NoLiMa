@@ -8,7 +8,7 @@
 | Hypothesis (≤40 words) | Adding a hint to the prompt improves the results. | Notes, "Research question", reworded as a statement on 2026-12-18, after the runs |
 | Method or tests (≤60 words) | Added one hint paragraph to the prompt in three setups: memory tool, full context + memory tool, and full context. Compared paired requests with the same runs without it, at 250-8K (16K for both full context setups), and tested significance. | Notes, "Full reproduction details" and "Runs with and without the hint" |
 | Results, including negative results (≤60 words) | Full context + hint is the best setup so far: +1.9 to +4.1 points from 1K to 16K, no gain at 250, effective length 16K. Memory tool + hint: +1.9 to +3.2 points. Full context + memory tool + hint: +1.5 to +3.1 points, but 1.1 points below plain full context at 16K. | Notes, TL;DR |
-| Conclusion and next step (≤40 words) | The hint helps, but it reveals how [NoLiMa](https://arxiv.org/abs/2502.05167) was constructed, and the 7.5K examples come from only 5 templates. Next step: apply the WikiTrace paper (arXiv 2611.14320) to NoLiMa. | Notes, Short answer and "Comments"; next step given by the team on 2026-12-18 |
+| Conclusion and next step (≤40 words) | The hint helps, but it reveals how [NoLiMa](https://arxiv.org/abs/2502.05167) was constructed, and the 7.5K examples come from only 5 templates. Next step: apply the [WikiTrace paper](https://arxiv.org/html/2611.14320v1) to NoLiMa. | Notes, Short answer and "Comments"; next step given by the team on 2026-12-18 |
 
 | Evidence pointers: PR, commits, files not cited above (≤60 words) |
 | --- |
