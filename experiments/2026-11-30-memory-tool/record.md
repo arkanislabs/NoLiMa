@@ -5,9 +5,9 @@
 | --- | --- | --- |
 | Dates: start, end, key steps (≤40 words) | Plan committed 2026-11-27. Built 2026-11-29. Runs from 2026-11-29, 17:55 to 2026-11-30, 12:25 EST. Logged 2026-11-30. | Commits `57b62f1`, `488511e`, `90b42b2`; request cache timestamps (local) |
 | Technological uncertainty: unknown and knowledge gap (≤40 words) | See [technological uncertainty](../2026-11-02-technological-uncertainty.md) | |
-| Hypothesis (≤40 words) | A memory tool helps on NoLiMa, either instead of the haystack or next to it. | Notes, "Research question", reworded as a statement on 2026-12-18, after the runs |
+| Hypothesis (≤40 words) | A memory tool helps on [NoLiMa](https://arxiv.org/abs/2502.05167), either instead of the haystack or next to it. | Notes, "Research question", reworded as a statement on 2026-12-18, after the runs |
 | Method or tests (≤60 words) | Gave the model a `search` tool (1 chunk per call, up to 5 calls), instead of the haystack or next to it. Compared with full context, RAG top 3, and full context + RAG top 3 at 250-16K. Logged searches and whether they returned the needle. | Notes, "Full reproduction details" and "Full context vs RAG vs the memory tool" |
-| Results, including negative results (≤60 words) | At 16K: memory tool 38.0, full context + memory tool 76.1, full context 80.2, RAG top 3 37.7, full context + RAG top 3 79.4. Next to the haystack, the model almost never searches. The unfinished 32K memory tool run is excluded. | Notes, "Full context vs RAG vs the memory tool" and "Needle retrieved and RAG chunks added" |
+| Results, including negative results (≤60 words) | Used instead of the haystack, the memory tool is no better than our RAG top 3 baseline. With full context + memory tool, the model almost never searches and does worse than full context. Full context + RAG top 3 is the only setup that comes close to full context, and it sometimes beats it, but it costs 75% more. | Notes, TL;DR |
 | Conclusion and next step (≤40 words) | The memory tool does not help: the model searches with the question's words, not the needle's. Only full context + RAG top 3 comes close to full context. Next step: apply the WikiTrace paper (arXiv 2611.14320) to NoLiMa. | Notes, Short answer and TL;DR; next step given by the team on 2026-12-18 |
 
 | Evidence pointers: PR, commits, files not cited above (≤60 words) |
@@ -29,7 +29,7 @@ Check out `daab2ca`, run `make install` and `data/download_NoLiMa_data.sh`, and 
 
 ## Notes
 
-**Research question:** Does a memory tool help on NoLiMa, either instead of the haystack or next to it?
+**Research question:** Does a memory tool help on [NoLiMa](https://arxiv.org/abs/2502.05167), either instead of the haystack or next to it?
 
 **Short answer:** No.
 

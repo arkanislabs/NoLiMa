@@ -5,9 +5,9 @@
 | --- | --- | --- |
 | Dates: start, end, key steps (≤40 words) | Plan committed 2026-11-24, 10:45 EST. Runs from 2026-11-24, 12:51 to 2026-11-25, 00:02 EST. Logged 2026-11-25. | Commits `7d1f30c`, `0915c65`; request cache timestamps (local) |
 | Technological uncertainty: unknown and knowledge gap (≤40 words) | See [technological uncertainty](../2026-11-02-technological-uncertainty.md) | |
-| Hypothesis (≤40 words) | Retrieval will be weak: NoLiMa removes literal overlap, and one needle sentence is about 2% of a 1K-token chunk. | `docs/superpowers/plans/2026-11-23-rag-baseline.md`, line 35, at commit `7d1f30c` (before the runs) |
+| Hypothesis (≤40 words) | Retrieval will be weak: [NoLiMa](https://arxiv.org/abs/2502.05167) removes literal overlap, and one needle sentence is about 2% of a 1K-token chunk. | `docs/superpowers/plans/2026-11-23-rag-baseline.md`, line 35, at commit `7d1f30c` (before the runs) |
 | Method or tests (≤60 words) | Split the haystack into 1,000-token chunks (200 overlap) and gave the model the top 3. Compared BM25, dense and hybrid retrieval with full context at 250-32K, and logged whether the needle chunk was retrieved. | Notes, "Full reproduction details" and "The three RAG variants" |
-| Results, including negative results (≤60 words) | All three do worse than full context from 4K up. At 32K: dense 28.2, hybrid 27.4, BM25 9.5, full context 74.4. Needle retrieved at 32K: 31.0%, 30.2%, 10.2%. When it is retrieved, about 90% of answers are right. BM25 is no better than chance. | Notes, "Full context vs three RAG variants" |
+| Results, including negative results (≤60 words) | All three retrievers do worse than giving the model the whole haystack from 4K up. At 32K the best RAG scores 28 vs 74 for the full context. Retrieval is what fails: when the needle's chunk is retrieved, the model answers about 90% of questions correctly, but even the best retriever finds it only 31% of the time at 32K. | Notes, TL;DR |
 | Conclusion and next step (≤40 words) | RAG is not a good baseline for long context here; retrieval is the bottleneck. Next step: keep hybrid RAG as the baseline and test a memory tool ([2026-11-30](../2026-11-30-memory-tool/record.md)). | Notes, Short answer and TL;DR; next step: the next experiment in `experiments/` |
 
 | Evidence pointers: PR, commits, files not cited above (≤60 words) |
@@ -29,7 +29,7 @@ Check out `c11f881`, run `make install` and `data/download_NoLiMa_data.sh`, and 
 
 ## Notes
 
-**Research question:** Is RAG a good baseline for long-context problems in the NoLiMa dataset?
+**Research question:** Is RAG a good baseline for long-context problems in the [NoLiMa](https://arxiv.org/abs/2502.05167) dataset?
 
 **Short answer:** No.
 

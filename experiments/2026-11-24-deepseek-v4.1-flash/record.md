@@ -5,9 +5,9 @@
 | --- | --- | --- |
 | Dates: start, end, key steps (≤40 words) | Configs and first runs on 2026-11-23. Runs finished 2026-11-24, 11:38 EST (32K last). Logged 2026-11-24. | Commits `6868248`, `f39cff0`, `fe87c85`; request cache timestamps (local) |
 | Technological uncertainty: unknown and knowledge gap (≤40 words) | See [technological uncertainty](../2026-11-02-technological-uncertainty.md) | |
-| Hypothesis (≤40 words) | The needle has moved since the paper: a newer model keeps its score at longer contexts. | Notes, "Research question", reworded as a statement on 2026-12-18, after the runs |
+| Hypothesis (≤40 words) | The needle has moved since the [NoLiMa paper](https://arxiv.org/abs/2502.05167): a newer model keeps its score at longer contexts. | Notes, "Research question", reworded as a statement on 2026-12-18, after the runs |
 | Method or tests (≤60 words) | Ran DeepSeek V4.1 Flash with thinking off at 250-32K, 7,540 requests per length, with the paper's settings. Compared its effective length with published scores for GPT-4.1, GPT-4o and Gemini 2.5 Flash. | Notes, "Full reproduction details" and "Ours vs selected models from the paper" |
-| Results, including negative results (≤60 words) | Effective length 8K (85.0 at 8K, threshold 82.5); 80.2 at 16K and 74.4 at 32K. Published: GPT-4.1 16K, GPT-4o 8K, Gemini 2.5 Flash without thinking 2K. Failures concentrate in a few two-hop tests. 114 requests hit the token limit. | Notes, "Ours vs selected models from the paper" |
+| Results, including negative results (≤60 words) | DeepSeek V4.1 Flash, a cheap light model, has an effective length of 8K with thinking off. That matches GPT-4o, the best model in Table 3 of the [NoLiMa paper](https://arxiv.org/abs/2502.05167). The light model from the authors' later GitHub update, Gemini 2.5 Flash without thinking, reached only 2K. GPT-4.1 (16K) still leads. | Notes, TL;DR |
 | Conclusion and next step (≤40 words) | It matches GPT-4o's effective length; GPT-4.1 still leads. Published scores are not exactly comparable with ours. Next step: a RAG baseline ([2026-11-25](../2026-11-25-rag-baseline/record.md)). | Notes, TL;DR and the table footnote; next step: the next experiment in `experiments/` |
 
 | Evidence pointers: PR, commits, files not cited above (≤60 words) |
@@ -32,7 +32,7 @@ Check out `2d0bc17`, run `make install` and `data/download_NoLiMa_data.sh`, and 
 
 **Short answer:** Yes.
 
-**TL;DR:** DeepSeek V4.1 Flash, a cheap light model, has an effective length of 8K with thinking off. That matches GPT-4o, the best model in the paper's Table 3. The light model from the authors' later GitHub update, Gemini 2.5 Flash without thinking, reached only 2K. GPT-4.1 (16K) still leads.
+**TL;DR:** DeepSeek V4.1 Flash, a cheap light model, has an effective length of 8K with thinking off. That matches GPT-4o, the best model in Table 3 of the [NoLiMa paper](https://arxiv.org/abs/2502.05167). The light model from the authors' later GitHub update, Gemini 2.5 Flash without thinking, reached only 2K. GPT-4.1 (16K) still leads.
 
 ### Ours vs selected models from the paper
 
