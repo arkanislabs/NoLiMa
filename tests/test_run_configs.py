@@ -93,13 +93,16 @@ def test_there_is_an_insights_config_for_every_length_from_1k_to_32k():
 
 
 @pytest.mark.parametrize("path", INSIGHTS_CONFIGS, ids=os.path.basename)
-def test_insights_configs_differ_from_the_memory_tool_only_by_memory_and_sampling(path):
+def test_insights_configs_differ_from_the_memory_tool_only_by_memory_and_split(path):
     with open(path) as f:
         config = yaml.safe_load(f)
     with open(path.replace("_rag_tool_wikitrace_insights_", "_rag_tool_")) as f:
         base = yaml.safe_load(f)
-    assert config["rag"].pop("memory") == "./results/memory/wikitrace_rag_tool_c1000_k1_label"
+    assert config["rag"].pop("memory") == "./results/memory/wikitrace_rag_tool_c1000_k1_split10"
     assert config["rag"].pop("memory_mode") == "insights"
-    assert (config.pop("depth_sample"), config.pop("depth_sample_seed")) == (7, 0)
+    assert config.pop("split") == "./splits/depth10_seed0.json"
+    assert "depth_sample" not in config and "depth_sample_seed" not in config
+    if path.endswith("_32K.yaml"):   # A has no rand_book_5 at 32K
+        assert config.pop("haystack_files") == [f"rand_book_{n}.txt" for n in (1, 2, 3, 4)]
     assert config.pop("parent_results_dir") == base.pop("parent_results_dir").replace("_rag_tool_", "_rag_tool_wikitrace_insights_")
     assert config == base

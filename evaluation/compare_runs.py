@@ -193,14 +193,15 @@ class _NameCheck:
         insights mode, the memory block and the test's recommended runs, built by the prompt's own functions, since the
         model sees nothing else; in wikitrace mode, every model-readable file of the fold."""
         from search_agent import memory_prompt
-        from wikitrace.store import LAYERS, load_corpus
+        from wikitrace.store import LAYERS, memory_for
         rag = data["rag"]
-        root = os.path.join(EVALUATION_DIR, rag["memory"], rag["memory_fold"])   # relative to evaluation/, like the runner
-        key = (root, rag["memory_mode"], data["test_name"] if rag["memory_mode"] == "insights" else None)
+        root = os.path.join(EVALUATION_DIR, rag["memory"])   # relative to evaluation/, like the runner
+        key = (root, data["context_length"], rag["memory_fold"], rag["memory_mode"],
+               data["test_name"] if rag["memory_mode"] == "insights" else None)
         if key not in self._memory_texts:
-            corpus = load_corpus(root)
+            corpus = memory_for(root, data["test_name"], data["context_length"])
             if corpus.fingerprint != rag["memory_fingerprint"]:
-                raise ValueError(f"The memory under {root} is not the one this run used (fingerprint differs)")
+                raise ValueError(f"The memory under {corpus.root} is not the one this run used (fingerprint differs)")
             if rag["memory_mode"] == "insights":
                 self._memory_texts[key] = memory_prompt(corpus, data["test_name"], "")
             else:

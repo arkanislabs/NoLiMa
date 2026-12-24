@@ -165,3 +165,21 @@ def write_fold(root, held_out="0401", tests=(MEMORY_TEST,), meta_family=None, ra
                 Insight("insight-0002", "Do not search the building", f"Skip it; fold {held_out}.", "Never.", "step-0017", "failure")]
     write_corpus(str(root), steps, traces, compilations, insights, {t: ["step-0003", "step-0017"] for t in tests},
                  {"held_out_family": meta_family or held_out})
+
+
+def write_memory(root, lengths=(200,), families=("0401",), split=None, **fold):
+    """Writes a memory root at `root`: a fold without each of `families` under `CL<length>/` for each of `lengths`, and the
+    `memory.json` that lists them (built on `split`, a `Split`, if given). `fold` shapes every fold (see `write_fold`).
+    The tester's default context length is 200."""
+    from wikitrace.store import MEMORY_FILE, length_folder, load_corpus
+    entries = {}
+    for length in lengths:
+        for fam in families:
+            write_fold(root / length_folder(length) / fam, fam, **fold)
+        entries[str(length)] = {"folder": length_folder(length), "two_successes": [],
+                                "families": {fam: load_corpus(str(root / length_folder(length) / fam)).fingerprint
+                                             for fam in families}}
+    manifest = {"name": "m", "source": "src_run", "split": None if split is None else {"name": split.name, "sha256": split.sha256},
+                "per_test": 2, "seed": 0, "compiler": {}, "port_commit": "x", "lengths": entries}
+    (root / MEMORY_FILE).write_text(json.dumps(manifest))
+    return root

@@ -169,11 +169,11 @@ def test_file_level_sign_test_counts_each_result_file_once(tmp_path):
 def make_memory_runs(make_tester, fake_embedder, search_model, tmp_path):
     """A factory of a memory-tool run without a memory and one with, over the same placements, as run_tests.py writes
     them; its keyword arguments shape the fold (see `write_fold`)."""
-    from conftest import MEMORY_TEST, SEARCH_RAG, write_fold
+    from conftest import MEMORY_TEST, SEARCH_RAG, write_memory
     import dataclasses
 
     def make(**fold):
-        write_fold(tmp_path / "memory" / "0401", **fold)
+        write_memory(tmp_path / "memory", **fold)
         model, _ = search_model
         make_tester(str(tmp_path / "base" / "CL1K" / MEMORY_TEST), rag=SEARCH_RAG, search_model=model, test_name=MEMORY_TEST).evaluate()
         rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))

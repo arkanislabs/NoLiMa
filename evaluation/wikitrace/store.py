@@ -16,6 +16,7 @@ from request_cache import write_json_atomic
 
 CORPUS_FILE = "corpus.json"
 RECOMMENDATIONS_FILE = "recommendations.json"
+MEMORY_FILE = "memory.json"   # the manifest at the root of a memory: one fold per length and family under it
 LAYERS = ("raw", "compilation", "insight")
 STEP_ID = re.compile(r"step-\d{4,}")
 INSIGHT_ID = re.compile(r"insight-\d{4,}")
@@ -228,3 +229,42 @@ def load_corpus(root: str) -> Corpus:
         root=path, steps=[Step(**s) for s in stored["steps"]], insights=[Insight(**i) for i in stored["insights"]],
         recommendations=json.loads((path / RECOMMENDATIONS_FILE).read_text(encoding="utf-8")),
         meta=stored["meta"], fingerprint=fingerprint)
+
+
+def length_folder(length: int) -> str:
+    """The folder of a context length, named like the result folders: 1000 -> CL1K, 500 -> CL500."""
+    return f"CL{length // 1000}K" if length % 1000 == 0 else f"CL{length}"
+
+
+def memory_manifest(root: str) -> dict:
+    """The `memory.json` of a memory root. Raises ValueError when the root has none (a memory built before one folder
+    per length, or not a memory)."""
+    path = Path(root) / MEMORY_FILE
+    if not path.is_file():
+        raise ValueError(f"No {MEMORY_FILE} under {root}: it is not a memory root built by build_memory.py")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def memory_for(root: str, test_name: str, context_length: int) -> Corpus:
+    """The fold a run of `test_name` at `context_length` uses: the memory of that length built without the test's
+    family. Raises ValueError when the root has no `memory.json`, the length or the family is not in it, the fold was
+    built without another family, its files differ from the fingerprint in `memory.json`, or it has no recommendations
+    for the test."""
+    manifest = memory_manifest(root)
+    entry = manifest["lengths"].get(str(context_length))
+    if entry is None:
+        raise ValueError(f"The memory under {root} has no fold for context length {context_length} "
+                         f"(it has {', '.join(manifest['lengths'])}): memories are never borrowed across lengths")
+    fam = family(test_name)
+    if fam not in entry["families"]:
+        raise ValueError(f"The memory under {root} has no fold without family {fam} at length {context_length}")
+    corpus = load_corpus(str(Path(root) / entry["folder"] / fam))
+    if corpus.meta["held_out_family"] != fam:
+        raise ValueError(f"The memory under {corpus.root} was built without family {corpus.meta['held_out_family']}, "
+                         f"not without {fam}, the family of test {test_name}: it may hold runs of it")
+    if corpus.fingerprint != entry["families"][fam]:
+        raise ValueError(f"The memory under {corpus.root} does not match {MEMORY_FILE}: it was changed or replaced "
+                         f"after the memory was built")
+    if test_name not in corpus.recommendations:
+        raise ValueError(f"The memory under {corpus.root} has no recommendations for test {test_name}")
+    return corpus

@@ -33,7 +33,7 @@ from request_cache import DEFAULT_REQUEST_CACHE_DIR, RequestCache, cost_summary,
 from splits import Split, depth_index, load_split, usable_for_memory
 from traces import rebuild_trace
 from wikitrace.prompts import compiler_messages, memory_block, outcome_word
-from wikitrace.store import Insight, Step, family, load_corpus, write_corpus
+from wikitrace.store import MEMORY_FILE, Insight, Step, family, length_folder, load_corpus, write_corpus
 
 EVALUATION_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MODEL_CONFIGS_DIR = os.path.join(EVALUATION_DIR, "model_configs")
@@ -43,7 +43,6 @@ PORT_COMMIT = "dc06570f2fc69e20d36fede62128a806e35edfcd"   # the WikiTrace commi
 MAX_INSIGHTS = 3
 N_RECOMMENDED = 3
 CONCURRENCY = 8
-MEMORY_FILE = "memory.json"
 
 
 class CompilationError(ValueError):
@@ -51,11 +50,6 @@ class CompilationError(ValueError):
 
 
 # ---------------------------------------------------------------- selection
-
-def length_folder(length: int) -> str:
-    """The folder of a context length, named like the result folders: 1000 -> CL1K, 500 -> CL500."""
-    return f"CL{length // 1000}K" if length % 1000 == 0 else f"CL{length}"
-
 
 def _episodes(source_dir: str, lengths: list[int], split: Optional[Split] = None) -> tuple[dict[str, list[dict]], set[str]]:
     """The usable episodes of each test of a run, in file and episode order, and every test that has a file at one of

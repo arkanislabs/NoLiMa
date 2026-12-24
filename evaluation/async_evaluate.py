@@ -27,7 +27,7 @@ from rag import FULL_TEXT_PASSAGES_HEADER, RAGConfig, RETRIEVERS, build_index, r
 from search_agent import (OpenRouterModel, SearchSession, build_search_agent, build_search_model, memory_prompt,
                           memory_task_template, run_search_episode, search_model_settings, search_task_template)
 from splits import Split
-from wikitrace.store import family, load_corpus
+from wikitrace.store import memory_for, memory_manifest
 from pydantic_ai.exceptions import ModelHTTPError, ModelRateLimitError   # after search_agent, which hides its banner
 
 
@@ -217,7 +217,7 @@ class NoLiMa_Tester:
         self.split_depths = None if split is None else split.test_depths(test_name, os.path.basename(haystack_path))
         
         self.rag = rag
-        self.memory = self._load_memory(rag, test_name)
+        self.memory = self._load_memory(rag, test_name, context_length, split)
         if rag is not None and rag.mode == "tool":
             # Built before the embedder: a model config that cannot run tool mode fails before anything is loaded
             self.search_model = search_model or build_search_model(self.model_config, self.api_connector.cache)
@@ -238,19 +238,19 @@ class NoLiMa_Tester:
 
     
     @staticmethod
-    def _load_memory(rag: Optional[RAGConfig], test_name: str):
-        """The memory of the test's own family, built without any run of that family, or None without `rag.memory`."""
+    def _load_memory(rag: Optional[RAGConfig], test_name: str, context_length: int, split: Optional[Split]):
+        """The fold of the run's length and the test's family, built without any run of that family, or None without
+        `rag.memory`. The memory and the run must both be on the same split, or both on none."""
         if rag is None or rag.memory is None:
             return None
         if rag.memory_mode != "insights":
             raise NotImplementedError(f"memory_mode {rag.memory_mode!r} is not available yet")
-        corpus = load_corpus(os.path.join(rag.memory, family(test_name)))
-        if corpus.meta["held_out_family"] != family(test_name):
-            raise ValueError(f"The memory under {corpus.root} was built without family {corpus.meta['held_out_family']}, "
-                             f"not without {family(test_name)}, the family of test {test_name}: it may hold runs of it")
-        if test_name not in corpus.recommendations:
-            raise ValueError(f"The memory under {corpus.root} has no recommendations for test {test_name}")
-        return corpus
+        built_on = memory_manifest(rag.memory).get("split")
+        if (built_on or {}).get("sha256") != (None if split is None else split.sha256):
+            raise ValueError(f"The memory under {rag.memory} was built on split {(built_on or {}).get('name')}, "
+                             f"but this run is on split {None if split is None else split.name} "
+                             f"(a memory and a run use the same split, or both none)")
+        return memory_for(rag.memory, test_name, context_length)
 
     def _logged_task_template(self, results: list[dict]) -> str:
         """The template of the prompts this test sent: tool mode's own, unless every request fell back to the whole
@@ -386,6 +386,7 @@ class NoLiMa_Tester:
             if self.memory is not None:
                 outputs["rag"]["memory_fold"] = self.memory.meta["held_out_family"]
                 outputs["rag"]["memory_fingerprint"] = self.memory.fingerprint
+                outputs["rag"]["memory_source"] = memory_manifest(self.rag.memory)["source"]
         # Logged so the report can show the settings the results were produced with
         outputs["model_config"] = self.logged_model_config
         results_path = os.path.join(self.results_dir, f"{self.eval_name}.json")

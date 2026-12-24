@@ -5,7 +5,7 @@ import pytest
 
 from search_agent import SEARCH_TASK_TEMPLATE
 from wikitrace import prompts
-from wikitrace.store import Insight, Step, family, load_corpus, write_corpus
+from wikitrace.store import Insight, Step, family, length_folder, load_corpus, memory_for, memory_manifest, write_corpus
 
 NEEDLE = "Actually, Calvin has been to Semper Opera House."
 PASSAGE = "[passage 3]\nHe visited the Semper Opera House in Dresden.\n\n[passage 7]\nThe river was cold."
@@ -316,3 +316,43 @@ def test_descend_block_points_at_corpus_relative_paths():
     for gone in ("/work", "bash", "grep", "game step"):
         assert gone not in block
     assert "does not use up your searches" in block and "Memory rules" in block
+
+
+def test_length_folder():
+    assert [length_folder(n) for n in (500, 1000, 32000)] == ["CL500", "CL1K", "CL32K"]
+
+
+def test_memory_for_returns_the_fold_of_the_length_without_the_family(tmp_path):
+    from conftest import MEMORY_TEST, write_memory
+    write_memory(tmp_path, lengths=(1000, 2000), families=("0401", "0402"))
+    corpus = memory_for(str(tmp_path), MEMORY_TEST, 2000)
+    assert corpus.root == tmp_path / "CL2K" / "0401" and corpus.meta["held_out_family"] == "0401"
+    assert memory_manifest(str(tmp_path))["lengths"]["2000"]["families"]["0401"] == corpus.fingerprint
+
+
+def test_memory_for_refuses_a_missing_length_and_a_changed_fold(tmp_path):
+    from conftest import MEMORY_TEST, write_memory
+    with pytest.raises(ValueError, match="memory.json"):
+        memory_for(str(tmp_path), MEMORY_TEST, 1000)
+    write_memory(tmp_path, lengths=(1000,))
+    with pytest.raises(ValueError, match="2000"):
+        memory_for(str(tmp_path), MEMORY_TEST, 2000)
+    with pytest.raises(ValueError, match="0402"):
+        memory_for(str(tmp_path), "0402Inv_T01_C01_onehop", 1000)
+    # a fold rebuilt after memory.json was written: self-consistent, but not the one listed
+    import shutil
+    from conftest import write_fold
+    shutil.rmtree(tmp_path / "CL1K" / "0401")
+    write_fold(tmp_path / "CL1K" / "0401", insight_note=" changed")
+    with pytest.raises(ValueError, match="memory.json"):
+        memory_for(str(tmp_path), MEMORY_TEST, 1000)
+
+
+def test_memory_for_refuses_a_fold_built_without_another_family_and_a_test_without_recommendations(tmp_path):
+    from conftest import MEMORY_TEST, write_memory
+    write_memory(tmp_path / "a", meta_family="0402")
+    with pytest.raises(ValueError, match="0402"):
+        memory_for(str(tmp_path / "a"), MEMORY_TEST, 200)
+    write_memory(tmp_path / "b", tests=("0401Inv_T09_C01_onehop",))
+    with pytest.raises(ValueError, match=MEMORY_TEST):
+        memory_for(str(tmp_path / "b"), MEMORY_TEST, 200)

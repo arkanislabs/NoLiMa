@@ -11,7 +11,7 @@ import async_api_connector
 import async_evaluate
 from async_api_connector import APIConnector
 from async_evaluate import result_file_name, sampled_depth_indices
-from conftest import MEMORY_TEST, MODEL_CONFIG, OPENROUTER_CONFIG, SEARCH_RAG, CharTokenizer, KiasmaEmbedder, write_fold
+from conftest import MEMORY_TEST, MODEL_CONFIG, OPENROUTER_CONFIG, SEARCH_RAG, CharTokenizer, KiasmaEmbedder, write_memory
 from data.book_haystack import BookHaystack
 from rag import RETRIEVERS, RAGConfig
 from splits import Split
@@ -312,9 +312,8 @@ def test_tool_mode_fallback_sends_and_logs_the_runs_own_task_template(
 
 @pytest.fixture
 def memory(tmp_path):
-    """A memory root with a fold for each of 0401 and 0402, and the RAG config that uses it."""
-    for held_out in ("0401", "0402"):
-        write_fold(tmp_path / "memory" / held_out, held_out, tests=(MEMORY_TEST, "0402Inv_T01_C01_onehop"))
+    """A memory root with a fold for each of 0401 and 0402 at the tester's length (200), and the RAG config that uses it."""
+    write_memory(tmp_path / "memory", families=("0401", "0402"), tests=(MEMORY_TEST, "0402Inv_T01_C01_onehop"))
     return dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
 
 
@@ -328,7 +327,7 @@ def test_episode_prompt_starts_with_the_folds_insights(make_tester, fake_embedde
     from wikitrace.store import load_corpus
     model, bodies = search_model
     make_tester(str(tmp_path / "run"), rag=memory, search_model=model, test_name=MEMORY_TEST).evaluate()
-    corpus = load_corpus(str(tmp_path / "memory" / "0401"))
+    corpus = load_corpus(str(tmp_path / "memory" / "CL200" / "0401"))
     search_prompt = SEARCH_TASK_TEMPLATE.format(max_searches=10, question="Which character has been to Helsinki?")
     (prompt,) = set(first_turn_prompts(bodies))
     assert prompt.startswith(memory_block(corpus.insights) + "\n\n<similar_past_runs>")
@@ -348,7 +347,8 @@ def test_episode_uses_the_memory_without_its_family(make_tester, fake_embedder, 
     rag = json.loads(result_file.read_text())["rag"]
     assert rag["memory"] == memory.memory and rag["memory_mode"] == "insights" and rag["max_reads"] == 5
     assert rag["memory_fold"] == "0401"
-    assert rag["memory_fingerprint"] == load_corpus(str(tmp_path / "memory" / "0401")).fingerprint
+    assert rag["memory_fingerprint"] == load_corpus(str(tmp_path / "memory" / "CL200" / "0401")).fingerprint
+    assert rag["memory_source"] == "src_run"
     assert all("memory_fold" not in r["rag"] for r in results)
 
 
@@ -361,15 +361,16 @@ def test_a_test_of_the_other_family_loads_the_other_fold(make_tester, fake_embed
 
 def test_the_memory_is_loaded_once_per_tester(make_tester, fake_embedder, search_model, memory, tmp_path, monkeypatch):
     loads = []
-    real = async_evaluate.load_corpus
-    monkeypatch.setattr(async_evaluate, "load_corpus", lambda root: loads.append(root) or real(root))
+    from wikitrace import store
+    real = store.load_corpus
+    monkeypatch.setattr(store, "load_corpus", lambda root: loads.append(root) or real(root))
     model, _ = search_model
     make_tester(str(tmp_path / "run"), rag=memory, search_model=model, test_name=MEMORY_TEST).evaluate()
-    assert loads == [str(tmp_path / "memory" / "0401")]
+    assert loads == [str(tmp_path / "memory" / "CL200" / "0401")]
 
 
 def test_a_memory_that_saw_the_tests_family_is_refused(make_tester, fake_embedder, search_model, tmp_path):
-    write_fold(tmp_path / "memory" / "0401", meta_family="0402")   # a folder named 0401, built without 0402
+    write_memory(tmp_path / "memory", meta_family="0402")   # a folder named 0401, built without 0402
     rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
     model, bodies = search_model
     with pytest.raises(ValueError, match="0402"):
@@ -378,7 +379,7 @@ def test_a_memory_that_saw_the_tests_family_is_refused(make_tester, fake_embedde
 
 
 def test_a_test_without_recommendations_in_the_fold_is_refused(make_tester, fake_embedder, search_model, tmp_path):
-    write_fold(tmp_path / "memory" / "0401", tests=("0401Inv_T09_C01_onehop",))
+    write_memory(tmp_path / "memory", tests=("0401Inv_T09_C01_onehop",))
     rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
     with pytest.raises(ValueError, match=MEMORY_TEST):
         make_tester(str(tmp_path / "run"), rag=rag, search_model=search_model[0], test_name=MEMORY_TEST)
@@ -403,7 +404,7 @@ def test_the_logged_task_template_holds_the_memory_block_and_a_recommendation_sl
 
 def test_whole_text_fallback_of_a_memory_run_is_the_full_context_request(
         make_tester, sent, fake_embedder, search_model, tmp_path):
-    write_fold(tmp_path / "memory" / "0401")
+    write_memory(tmp_path / "memory")
     model, bodies = search_model
     make_tester(str(tmp_path / "full"), test_name=MEMORY_TEST).evaluate()
     rag = RAGConfig(mode="tool", top_k=3, memory=str(tmp_path / "memory"))   # the haystack is one chunk
@@ -619,3 +620,59 @@ def test_a_split_made_for_another_depth_grid_is_refused(make_tester, tmp_path):
     split = Split(name="s", sha256="abc", n_depths=26, test={"t": {"book.txt": [0, 1]}})
     with pytest.raises(ValueError, match="26 depths.*has 3"):
         make_tester(str(tmp_path / "run"), split=split)
+
+
+def test_memory_source_is_logged(make_tester, fake_embedder, search_model, memory, tmp_path):
+    make_tester(str(tmp_path / "run"), rag=memory, search_model=search_model[0], test_name=MEMORY_TEST).evaluate()
+    (result_file,) = (tmp_path / "run").iterdir()
+    assert json.loads(result_file.read_text())["rag"]["memory_source"] == "src_run"
+
+
+def test_a_run_uses_the_fold_of_its_own_length(make_tester, fake_embedder, search_model, tmp_path):
+    write_memory(tmp_path / "short", lengths=(100, 200), insight_note=" Marker.")
+    rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "short"))
+    results = make_tester(str(tmp_path / "run"), rag=rag, search_model=search_model[0], test_name=MEMORY_TEST).evaluate()
+    assert len(results) == 3
+    (result_file,) = (tmp_path / "run").iterdir()
+    from wikitrace.store import load_corpus
+    assert json.loads(result_file.read_text())["rag"]["memory_fingerprint"] == \
+        load_corpus(str(tmp_path / "short" / "CL200" / "0401")).fingerprint
+
+
+def test_a_memory_without_the_runs_length_is_refused(make_tester, fake_embedder, search_model, tmp_path):
+    write_memory(tmp_path / "memory", lengths=(100,))
+    rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
+    with pytest.raises(ValueError, match="200"):
+        make_tester(str(tmp_path / "run"), rag=rag, search_model=search_model[0], test_name=MEMORY_TEST)
+
+
+def test_a_memory_of_another_split_is_refused(make_tester, fake_embedder, search_model, tmp_path):
+    write_memory(tmp_path / "memory", split=Split(name="s", sha256="other", n_depths=3, test={}))
+    rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
+    with pytest.raises(ValueError, match="split"):
+        make_tester(str(tmp_path / "run"), rag=rag, search_model=search_model[0], test_name=MEMORY_TEST,
+                    split=Split(name="s", sha256="abc", n_depths=3, test={"0401Inv_T04_C02_onehop": {"book.txt": [0]}}))
+
+
+def test_a_memory_of_the_same_split_is_accepted(make_tester, fake_embedder, search_model, tmp_path):
+    split = Split(name="s", sha256="abc", n_depths=3, test={MEMORY_TEST: {"book.txt": [0]}})
+    write_memory(tmp_path / "memory", split=split)
+    rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
+    results = make_tester(str(tmp_path / "run"), rag=rag, search_model=search_model[0], test_name=MEMORY_TEST,
+                          split=split).evaluate()
+    assert len(results) == 1
+
+
+def test_a_memory_without_a_split_is_refused_by_a_split_run(make_tester, fake_embedder, search_model, tmp_path):
+    write_memory(tmp_path / "memory")
+    rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
+    with pytest.raises(ValueError, match="split"):
+        make_tester(str(tmp_path / "run"), rag=rag, search_model=search_model[0], test_name=MEMORY_TEST,
+                    split=Split(name="s", sha256="abc", n_depths=3, test={MEMORY_TEST: {"book.txt": [0]}}))
+
+
+def test_a_memory_with_a_split_is_refused_by_a_run_without_one(make_tester, fake_embedder, search_model, tmp_path):
+    write_memory(tmp_path / "memory", split=Split(name="s", sha256="abc", n_depths=3, test={}))
+    rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "memory"))
+    with pytest.raises(ValueError, match="split"):
+        make_tester(str(tmp_path / "run"), rag=rag, search_model=search_model[0], test_name=MEMORY_TEST)
