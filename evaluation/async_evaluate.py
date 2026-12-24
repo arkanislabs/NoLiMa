@@ -26,6 +26,7 @@ from embeddings import DEFAULT_EMBEDDING_CACHE_DIR, Embedder, load_embedder
 from rag import FULL_TEXT_PASSAGES_HEADER, RAGConfig, RETRIEVERS, build_index, retrieve_context
 from search_agent import (OpenRouterModel, SearchSession, build_search_agent, build_search_model, memory_prompt,
                           memory_task_template, run_search_episode, search_model_settings, search_task_template)
+from splits import Split
 from wikitrace.store import family, load_corpus
 from pydantic_ai.exceptions import ModelHTTPError, ModelRateLimitError   # after search_agent, which hides its banner
 
@@ -118,7 +119,8 @@ class NoLiMa_Tester:
         embedder: Optional[Embedder] = None,
         search_model: Optional[OpenRouterModel] = None,
         depth_sample: Optional[int] = None,
-        depth_sample_seed: int = 0
+        depth_sample_seed: int = 0,
+        split: Optional[Split] = None
     ) -> None:
         """
         `api_connector` and `haystack`, when given, are reused instead of built: loading a tokenizer takes
@@ -206,6 +208,11 @@ class NoLiMa_Tester:
             raise ValueError(f"depth_sample must be between 1 and the {document_depth_percent_intervals} depths, got {depth_sample}")
         self.depth_sample = depth_sample
         self.depth_sample_seed = depth_sample_seed
+        if split is not None and depth_sample is not None:
+            raise ValueError("split and depth_sample cannot be combined")
+        self.split = split
+        # Looked up here so a test or haystack missing from the split fails before any request
+        self.split_depths = None if split is None else split.test_depths(test_name, os.path.basename(haystack_path))
         
         self.rag = rag
         self.memory = self._load_memory(rag, test_name)
@@ -366,6 +373,9 @@ class NoLiMa_Tester:
             outputs["depth_sample"] = {"n": self.depth_sample, "seed": self.depth_sample_seed}
             kept_depths = sampled_depth_indices(self.document_depth_percent_intervals, self.depth_sample,
                                                 self.depth_sample_seed, self.seed, self.test_name)
+        if self.split is not None:
+            outputs["split"] = {"name": self.split.name, "sha256": self.split.sha256, "part": "test"}
+            kept_depths = self.split_depths
         if self.rag is not None:
             # RETRIEVERS is read here, not at import, so the file records the method that produced it
             outputs["rag"] = {**self.rag.logged(), "retriever": dict(RETRIEVERS[self.rag.method])}

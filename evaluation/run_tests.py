@@ -23,6 +23,7 @@ from embeddings import DEFAULT_EMBEDDING_CACHE_DIR
 from rag import RAGConfig
 from request_cache import DEFAULT_REQUEST_CACHE_DIR, cost_summary, current_cost
 from data.book_haystack import BookHaystack
+from splits import load_split
 
 DEFAULT_TASK_TEMPLATE = "You will answer a question based on the following book snippet:\n\n{haystack}\n\nUse the information provided in the book snippet to answer the question. Your answer should be short and based on either explicitly stated facts or strong, logical inferences.\n\nQuestion: {question}\n\n Return only the final answer with no additional explanation or reasoning."
 
@@ -33,14 +34,16 @@ def task_template_for(exp_config: dict, run_config_template: Optional[str]) -> s
         return run_config_template
     return exp_config.get("task_template", DEFAULT_TASK_TEMPLATE)
 
-def depths_kept(n_depths: int, depth_sample: Optional[int]) -> int:
-    """The depths each test runs: all of them, or the sample."""
+def depths_kept(n_depths: int, depth_sample: Optional[int], split_depths: Optional[int] = None) -> int:
+    """The depths each test runs: all of them, the sample, or the test depths of a split."""
+    if split_depths is not None:
+        return split_depths
     return n_depths if depth_sample is None else depth_sample
 
 
-def episode_count(n_runs: int, n_depths: int, depth_sample: Optional[int]) -> int:
+def episode_count(n_runs: int, n_depths: int, depth_sample: Optional[int], split_depths: Optional[int] = None) -> int:
     """The placements of a run, one per kept depth of each haystack and test."""
-    return n_runs * depths_kept(n_depths, depth_sample)
+    return n_runs * depths_kept(n_depths, depth_sample, split_depths)
 
 
 class RunTally:
@@ -134,6 +137,7 @@ if __name__ == "__main__":
     parser.add_argument("--rag", type=Optional[RAGConfig], default=None, help="RAG baseline: answer from the top_k retrieved chunks of the haystack instead of the whole haystack")
     parser.add_argument("--embedding_cache_dir", type=str, default=DEFAULT_EMBEDDING_CACHE_DIR, help="Directory of the embedding cache, shared by all runs")
     parser.add_argument("--depth_sample", type=Optional[int], default=None, help="Run only this many of the depths in each test and haystack, the same ones in every run with the same depth_sample_seed; default runs all")
+    parser.add_argument("--split", type=Optional[str], default=None, help="A split file (see make_split.py), relative to evaluation/: run only the test depths of each test and haystack; not with --depth_sample")
     parser.add_argument("--depth_sample_seed", type=int, default=0, help="Seed of the depth sample")
     parser.add_argument("--concurrent_tests", type=int, default=1, help="Tests to run at once; each runs all its depths at once")
     parser.add_argument("--progress_label", type=str, default="", help="Prefix for the progress bar, e.g. the stage of a multi-run script ([2/5])")
@@ -203,8 +207,12 @@ if __name__ == "__main__":
     tool_mode = args.rag is not None and args.rag.mode == "tool"
     # In tool mode a placement is an episode of several API requests
     unit = "episode" if tool_mode else "req"
-    n_depths = depths_kept(args.document_depth_percent_intervals, args.depth_sample)
-    n_episodes = episode_count(n_runs, args.document_depth_percent_intervals, args.depth_sample)
+    split = load_split(args.split) if args.split else None
+    if split is not None and args.depth_sample is not None:
+        raise ValueError("--split and --depth_sample cannot be combined")
+    split_depths = None if split is None else len(next(iter(next(iter(split.test.values())).values())))
+    n_depths = depths_kept(args.document_depth_percent_intervals, args.depth_sample, split_depths)
+    n_episodes = episode_count(n_runs, args.document_depth_percent_intervals, args.depth_sample, split_depths)
     print(f"{label}: {args.model_name}, {len(selected_haystacks)} haystacks x {len(tests)} tests x "
           f"{n_depths} depths = {n_episodes} "
           f"{'episodes' if tool_mode else 'requests'}" + rag_line)
@@ -267,7 +275,8 @@ if __name__ == "__main__":
             embedder=shared["embedder"],
             search_model=shared["search_model"],
             depth_sample=args.depth_sample,
-            depth_sample_seed=args.depth_sample_seed
+            depth_sample_seed=args.depth_sample_seed,
+            split=split
         )
         shared["api_connector"] = tester.api_connector
         shared["embedder"] = getattr(tester, "embedder", None)

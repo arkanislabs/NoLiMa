@@ -66,3 +66,8 @@ def test_progress_total_counts_sampled_episodes():
     assert episode_count(n_runs=6, n_depths=26, depth_sample=7) == 42
     assert depths_kept(26, None) == 26
     assert depths_kept(26, 7) == 7
+
+
+def test_progress_total_counts_split_episodes():
+    assert depths_kept(26, None, split_depths=10) == 10
+    assert episode_count(n_runs=6, n_depths=26, depth_sample=None, split_depths=10) == 60

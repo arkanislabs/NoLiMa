@@ -14,6 +14,7 @@ from async_evaluate import result_file_name, sampled_depth_indices
 from conftest import MEMORY_TEST, MODEL_CONFIG, OPENROUTER_CONFIG, SEARCH_RAG, CharTokenizer, KiasmaEmbedder, write_fold
 from data.book_haystack import BookHaystack
 from rag import RETRIEVERS, RAGConfig
+from splits import Split
 from request_cache import RequestCache
 from rag import FULL_TEXT_PASSAGES_HEADER
 from search_agent import FULL_TEXT_SEARCH_TASK_TEMPLATE, SEARCH_TASK_TEMPLATE, build_search_model
@@ -572,3 +573,43 @@ def test_unsampled_result_files_are_unchanged(make_tester, sent, tmp_path):
 def test_depth_sample_outside_the_depths_is_refused(make_tester, tmp_path, n):
     with pytest.raises(ValueError, match="depth_sample"):
         make_tester(str(tmp_path / "run"), depth_sample=n)
+
+
+def a_split(*depths):
+    return Split(name="s", sha256="abc", n_depths=3, test={"t": {"book.txt": list(depths)}})
+
+
+def test_split_run_keeps_only_the_test_depths_with_the_full_runs_placements(make_tester, sent, tmp_path):
+    names = json.dumps([f"Name{i}" for i in range(20)])
+    settings = dict(document_depth_percent_intervals=5, seed=7, character_set=names)
+    full = make_tester(str(tmp_path / "full"), **settings).evaluate()
+    split = Split(name="s", sha256="abc", n_depths=5, test={"t": {"book.txt": [1, 3, 4]}})
+    results = make_tester(str(tmp_path / "split"), split=split, **settings).evaluate()
+    assert len(results) == 3
+    for result, index in zip(results, [1, 3, 4]):
+        assert result["placement_metadata"] == full[index]["placement_metadata"]
+        assert result["selected_character"] == full[index]["selected_character"]
+
+
+def test_split_and_depth_sample_cannot_be_combined(make_tester, tmp_path):
+    with pytest.raises(ValueError, match="split"):
+        make_tester(str(tmp_path / "run"), split=a_split(0), depth_sample=2)
+
+
+def test_split_is_recorded_in_the_result_file(make_tester, sent, tmp_path):
+    make_tester(str(tmp_path / "run"), split=a_split(0, 2)).evaluate()
+    saved = json.loads(next((tmp_path / "run").glob("*.json")).read_text())
+    assert saved["split"] == {"name": "s", "sha256": "abc", "part": "test"}
+
+
+def test_without_split_the_result_file_is_unchanged(make_tester, sent, tmp_path):
+    make_tester(str(tmp_path / "run")).evaluate()
+    saved = json.loads(next((tmp_path / "run").glob("*.json")).read_text())
+    assert "split" not in saved
+
+
+def test_a_test_missing_from_the_split_fails_before_any_request(make_tester, sent, tmp_path):
+    split = Split(name="s", sha256="abc", n_depths=3, test={"other": {"book.txt": [0]}})
+    with pytest.raises(KeyError, match="'t'"):
+        make_tester(str(tmp_path / "run"), split=split)
+    assert sent == []
