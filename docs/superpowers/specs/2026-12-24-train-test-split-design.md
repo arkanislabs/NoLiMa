@@ -30,7 +30,7 @@ The memory of setup C was built from the same placements its runs are scored on.
   - A new section, "Test split", shows the same table on test examples only, for every run.
   - `evaluation/split_metrics.py` filters result files to the test set. The report imports it, and it also prints that table on its own.
   - `compare_runs.py --split` restricts pairs to test examples.
-- **32K:** A has no `rand_book_5` at 32K, so C's 32K config leaves that book out.
+- **32K:** A has 241 files at 32K: 58 each for `rand_book_1` to 4, and 9 for `rand_book_5`. C takes two configs there, the 32K one (books 1-4) and `..._32K_book5.yaml` (`rand_book_5`, the 9 tests A has), which together cover exactly A's 241 files.
 - **The 7-depth smoke test of C is void:** C restarts on the split. Building the memories (about 696 compilations, about $0.60) and the new smoke test are a GATE.
 
 ## Facts

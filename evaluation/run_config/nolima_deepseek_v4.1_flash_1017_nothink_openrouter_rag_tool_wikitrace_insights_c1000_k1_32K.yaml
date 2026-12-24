@@ -1,7 +1,8 @@
 # Memory tool with WikiTrace insights (setup C), on the test depths of the split: 10 of the 26 depths per test and haystack, the same in every run on this split.
 # Needs the memory built by build_memory.py with the same split under results/memory/: one folder per context length (CL1K, ...), each with one fold per needle family; a run uses the fold of its length built without its test's family.
-# Run from evaluation/:
+# 32K takes two runs, which together cover exactly the 241 files of A: this one (books 1-4) and the same name with _book5 (the 9 tests A has for rand_book_5). Run both, from evaluation/:
 #   PYTHONPATH=../ TOKENIZERS_PARALLELISM=false uv run python -u run_tests.py --config run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_wikitrace_insights_c1000_k1_32K.yaml
+#   PYTHONPATH=../ TOKENIZERS_PARALLELISM=false uv run python -u run_tests.py --config run_config/nolima_deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_wikitrace_insights_c1000_k1_32K_book5.yaml
 model_name: "deepseek_v4.1_flash_1017_nothink_openrouter"
 model_configs_dir: "./model_configs/"
 needle_set_path: "../data/needlesets/needle_set.json"
@@ -14,7 +15,7 @@ document_depth_percent_intervals: 26
 metric: contains
 use_default_system_prompt: true
 split: "./splits/depth10_seed0.json"
-# A has no rand_book_5 at 32K, so this run and its memory use books 1-4 only
+# A has 241 files at 32K: 58 each for rand_book_1 to 4 and 9 for rand_book_5. This config runs books 1-4 (232 files); the _book5 config runs the 9 of rand_book_5.
 haystack_files: ["rand_book_1.txt", "rand_book_2.txt", "rand_book_3.txt", "rand_book_4.txt"]
 # RAG search tool: each search(query) the model makes returns the top_k chunks of the haystack (hybrid BM25 + text-embedding-3-small, RRF k=60)
 rag:

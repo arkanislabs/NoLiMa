@@ -8,7 +8,7 @@ Plan: `docs/superpowers/plans/2026-12-24-train-test-split.md`. Spec: `docs/super
   - The runner's `split:`.
   - `build_memory.py --split`: one memory per length from the train depths, with `memory.json`.
   - `memory_for`: each run gets the fold of its length and family, checked against the split.
-  - The C configs use the split. 32K leaves out `rand_book_5`, which A doesn't have at 32K.
+  - The C configs use the split. 32K takes two configs, books 1-4 and `_book5` (the 9 tests A has for `rand_book_5`), which together cover A's 241 files at 32K.
   - The report has a "Test split" section for every run. C and D borrow A's 250/500 for their base score.
   - `compare_runs.py --split`.
 - **A on the test set:** 1K 93.7, 2K 80.2, 4K 68.6, 8K 52.5, 16K 38.7, 32K 29.8.

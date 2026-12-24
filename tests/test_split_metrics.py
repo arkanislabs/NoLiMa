@@ -96,3 +96,16 @@ def test_filter_to_test_drops_files_with_another_depth_grid():
         res["placement_metadata"]["depth"] = d
     assert filter_to_test([("smoke.json", short), ("c.json", data_for())], SPLIT)[0][0] == "c.json"
     assert [path for path, _ in filter_to_test([("smoke.json", short)], SPLIT)] == []
+
+
+def test_report_notes_that_split_runs_cover_test_depths_only_and_that_split_costs_are_partial():
+    plain = data_for(run="r1")
+    on_split = data_for(run="r2")
+    on_split["split"] = {"name": "s", "sha256": "x", "part": "test"}
+    for loaded, expect_note in (([("a.json", plain)], False), ([("a.json", plain), ("b.json", on_split)], True)):
+        report = build_report(summarize_runs(loaded), summarize_models(loaded), ["results"],
+                              test_summaries=summarize_runs(filter_to_test(loaded, SPLIT)), split=SPLIT)
+        note = "Rows of split runs (`r2`) cover their test depths only"
+        assert (note in report) == expect_note
+        assert report.index("## Summary (all depths)") < report.find(note, 0) < report.index("## Test split") if expect_note else True
+        assert "cost column counts only the requests kept here" in report

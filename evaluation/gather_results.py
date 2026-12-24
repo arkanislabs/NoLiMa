@@ -297,6 +297,7 @@ def summarize_runs(loaded: list, n_examples: int = N_SEARCH_EXAMPLES, seed: int 
             "length_stats": length_stats,
             "test_scores": test_scores,
             "memory_source": memory_source,
+            "on_split": any(data.get("split") for _, data in files),
             "configs": list(configs.values()),
             "files_without_config": files_without_config,
             "repeated_files": repeated_files,
@@ -467,6 +468,11 @@ def build_report(summaries: dict, models: dict, results_dirs: list, test_summari
         "Scores at or above the threshold are <ins>underlined</ins>; scores below 50% of the base score are *italicized*.",
         "",
     ]
+    split_runs = [f"`{run}`" for run, s in summaries.items() if s.get("on_split")]
+    if split_runs:
+        lines += [f"Rows of split runs ({', '.join(split_runs)}) cover their test depths only, not all depths, and borrow the "
+                  "250 / 500 scores of the run their memory was built from, over all depths; compare them with other runs in the "
+                  "test-split section.", ""]
     if test_summaries is not None and split is not None:
         lines += [f"## Test split ({split.n_test} of {split.n_depths} depths, {split.name})", ""]
         lines += summary_table(test_summaries)
@@ -474,7 +480,8 @@ def build_report(summaries: dict, models: dict, results_dirs: list, test_summari
                   f"The same table over the {split.n_test} test depths of each test and haystack (`{split.name}`, "
                   f"sha256 `{split.sha256[:12]}`), so that runs which used the other depths as memory examples can be compared "
                   "with every earlier run. Scores, base score, threshold and effective length are defined as above; results of tests "
-                  "or haystacks outside the split are left out.", ""]
+                  "or haystacks outside the split are left out. The cost column counts only the requests kept here, so it is lower than "
+                  "the run's cost in the summary above.", ""]
         for run, s in test_summaries.items():
             if s["base_from"]:
                 lines += [f"- `{run}` has no 250 / 500 results: its base score takes, per test, the better of its own 1K and "
