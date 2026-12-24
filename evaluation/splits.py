@@ -39,6 +39,11 @@ class Split:
     n_depths: int
     test: dict
 
+    @property
+    def n_test(self) -> int:
+        """Test depths per test and haystack file."""
+        return len(next(iter(next(iter(self.test.values())).values())))
+
     def test_depths(self, test_name: str, haystack_file: str) -> set:
         try:
             return set(self.test[test_name][haystack_file])

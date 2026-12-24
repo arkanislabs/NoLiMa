@@ -19,6 +19,7 @@ to evaluation/); runs without a memory, and runs without such an answer, load ne
 
 Run from the repository root or evaluation/:
     uv run python evaluation/compare_runs.py <base_run_dir> <new_run_dir> [--lengths 1000 2000] [--pool 2000 4000]
+    ... --split evaluation/splits/depth10_seed0.json   # only the split's test depths
 For runs with a memory:
     PYTHONPATH=. uv run python evaluation/compare_runs.py <base_run_dir> <new_run_dir> --haystack-dir data/haystack/rand_shuffle
 """
@@ -34,6 +35,8 @@ from typing import Optional
 import numpy as np
 
 from gather_results import format_length
+from split_metrics import filter_to_test
+from splits import Split, load_split
 
 EVALUATION_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -127,6 +130,11 @@ def _by_depth(key: str, results: list[dict]) -> dict[float, dict]:
             raise ValueError(f"{key}: two results at depth {depth}")
         by_depth[depth] = res
     return by_depth
+
+
+def _load_filtered(run_dir: str, split: Optional[Split]) -> dict[str, dict]:
+    loaded = _load(run_dir)
+    return loaded if split is None else dict(filter_to_test(list(loaded.items()), split))
 
 
 def paired_requests(base_dir: str, new_dir: str) -> tuple[dict[int, list], dict[int, list[int]], dict[int, list[int]]]:
@@ -244,11 +252,11 @@ class _NameCheck:
 
 
 def compare(base_dir: str, new_dir: str, lengths: Optional[list[int]] = None,
-            haystack_dir: Optional[str] = None) -> dict[int, dict]:
+            haystack_dir: Optional[str] = None, split: Optional[Split] = None) -> dict[int, dict]:
     """Per context length: paired accuracy with the bootstrap CI of the difference, gained and lost requests, McNemar p,
     files better and worse with their sign test p, needle found, searches, the unmatched requests and the names seen only
-    in memory (which look for the books in `haystack_dir`)."""
-    base, new = _load(base_dir), _load(new_dir)
+    in memory (which look for the books in `haystack_dir`). With a `split`, both runs are cut to its test depths first."""
+    base, new = _load_filtered(base_dir, split), _load_filtered(new_dir, split)
     pairs, unpaired, unmatched = _pair(base, new)
     names = _NameCheck(haystack_dir)
     rows = {}
@@ -321,9 +329,11 @@ def main() -> None:
     parser.add_argument("--haystack-dir", default=None,
                         help="Folder of the haystack files, matched by file name, in place of the result files' haystack_path; "
                              "used for the names seen only in memory")
+    parser.add_argument("--split", default=None, help="Split file (evaluation/splits/*.json): compare only its test depths")
     args = parser.parse_args()
+    split = None if args.split is None else load_split(args.split)
     print(f"Base: {args.base_run_dir}\nNew:  {args.new_run_dir}\n")
-    print(format_table(compare(args.base_run_dir, args.new_run_dir, args.lengths, args.haystack_dir), args.pool))
+    print(format_table(compare(args.base_run_dir, args.new_run_dir, args.lengths, args.haystack_dir, split), args.pool))
 
 
 if __name__ == "__main__":

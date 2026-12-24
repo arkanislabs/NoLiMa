@@ -3,6 +3,7 @@ import json
 import pytest
 
 from compare_runs import cluster_bootstrap_ci, compare, format_table, mcnemar_exact
+from splits import Split
 
 
 def placement(depth):
@@ -21,7 +22,9 @@ def write_result(run_dir, metrics, test="0401_T01_C02_onehop", haystack="rand_bo
         results.append(res)
     path = run_dir / "CL1K" / test / f"m_book_{test}_{haystack}_CL1000.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"context_length": 1000, "results": results}))
+    path.write_text(json.dumps({"context_length": 1000, "test_name": test, "haystack_path": f"data/{haystack}.txt",
+                                "document_depth_percent_min": 0, "document_depth_percent_max": 100,
+                                "document_depth_percent_intervals": 26, "results": results}))
 
 
 def test_counts_gained_and_lost(tmp_path):
@@ -312,3 +315,12 @@ def test_wikitrace_mode_counts_a_name_only_in_a_raw_file(make_memory_runs):
     base_dir, new_dir = make_memory_runs(raw_answer="Yuki")   # the model may read the raw traces in this mode
     n = answer_yuki_wrongly(new_dir, memory_mode="wikitrace")
     assert compare(str(base_dir), str(new_dir))[200]["new_names"] == n
+
+
+def test_compare_runs_split_restricts_pairs(tmp_path):
+    depths = [0.0, 0.04, 0.08, 0.12]   # grid indices 0, 1, 2, 3
+    write_result(tmp_path / "base", [1, 0, 1, 0], depths=depths)
+    write_result(tmp_path / "new", [1, 1, 1, 1], depths=depths)
+    split = Split(name="s", sha256="x", n_depths=26, test={"0401_T01_C02_onehop": {"rand_book_1.txt": [1, 3]}})
+    row = compare(str(tmp_path / "base"), str(tmp_path / "new"), split=split)[1000]
+    assert row["n_paired"] == 2 and row["gained"] == 2
