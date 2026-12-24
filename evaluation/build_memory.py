@@ -62,6 +62,9 @@ def _episodes(source_dir: str, lengths: list[int], split: Optional[Split] = None
         data = json.loads(path.read_text())
         if "results" not in data or data.get("context_length") not in lengths or data.get("distractor"):
             continue
+        if split is not None and data["document_depth_percent_intervals"] != split.n_depths:
+            raise ValueError(f"{path} has {data['document_depth_percent_intervals']} depths, but split {split.name} is for "
+                             f"{split.n_depths} depths: its depth indices would mean other depths")
         tests.add(data["test_name"])
         haystack = os.path.basename(data["haystack_path"])
         for i, result in enumerate(data["results"]):

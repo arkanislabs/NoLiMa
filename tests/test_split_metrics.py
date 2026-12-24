@@ -87,3 +87,12 @@ def test_a_memory_run_borrows_only_for_its_own_tests():
               ("m1k.json", data_for(run="mem", length=1000, test="t", metrics=(1, 0, 0, 0), source="src"))]
     mem = summarize_runs(loaded)["mem"]
     assert mem["base"] == 1.0   # test t only: not averaged with the source's test u
+
+
+def test_filter_to_test_drops_files_with_another_depth_grid():
+    short = data_for(metrics=(1, 0, 1))
+    short["document_depth_percent_intervals"] = 3   # indices 0-2 would match the 26-depth test set
+    for res, d in zip(short["results"], (0.0, 0.5, 1.0)):
+        res["placement_metadata"]["depth"] = d
+    assert filter_to_test([("smoke.json", short), ("c.json", data_for())], SPLIT)[0][0] == "c.json"
+    assert [path for path, _ in filter_to_test([("smoke.json", short)], SPLIT)] == []

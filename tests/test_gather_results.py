@@ -272,3 +272,15 @@ def test_load_result_files_skips_memory_folders(tmp_path):
     (memory / "corpus.json").write_text(json.dumps({"meta": {}, "steps": []}))
     (memory / "recommendations.json").write_text("{}")
     assert [os.path.basename(p) for p, _ in load_result_files(str(tmp_path))] == ["x.json"]
+
+
+def test_load_result_files_skips_a_memory_root_with_memory_json(tmp_path):
+    (tmp_path / "run" / "CL1K" / "t").mkdir(parents=True)
+    (tmp_path / "run" / "CL1K" / "t" / "x.json").write_text(json.dumps(result_data()))
+    root = tmp_path / "memory" / "mem"
+    (root / "CL1K" / "0401").mkdir(parents=True)
+    (root / "memory.json").write_text(json.dumps({"split": {}, "folds": []}))
+    (root / "CL1K" / "0401" / "corpus.json").write_text(json.dumps({"meta": {}, "steps": []}))
+    (root / "CL1K" / "0401" / "recommendations.json").write_text("{}")
+    assert [os.path.basename(p) for p, _ in load_result_files(str(tmp_path))] == ["x.json"]
+    assert [os.path.basename(p) for p, _ in load_result_files(str(tmp_path / "memory"))] == []

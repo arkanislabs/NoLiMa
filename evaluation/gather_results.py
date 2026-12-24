@@ -27,7 +27,7 @@ by any or the first search, score) and a random sample of requests showing the
 test's question, the needle and the queries the model searched with, and a warning when a run holds more than one file for the same
 test, haystack and context length (those requests would be counted twice).
 
-The request cache (evaluation/results/request_cache/) and memory folders (those holding a corpus.json) are
+The request cache (evaluation/results/request_cache/) and memory folders (those holding a corpus.json, or the memory.json of a memory root) are
 skipped: their files are not result files.
 
 Usage (from anywhere):
@@ -52,7 +52,7 @@ import numpy as np
 from request_cache import current_cost, is_request_cache_dir
 from split_metrics import filter_to_test
 from splits import Split, load_split
-from wikitrace.store import CORPUS_FILE
+from wikitrace.store import CORPUS_FILE, MEMORY_FILE
 
 EVALUATION_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_RESULTS_DIR = os.path.join(EVALUATION_DIR, "results")
@@ -71,15 +71,20 @@ N_SEARCH_EXAMPLES = 5             # tool-mode requests sampled per run to show t
 
 # ---------------------------------------------------------------- loading
 
+def is_memory_dir(path: str) -> bool:
+    """A fold (holds corpus.json) or the root of a memory (holds memory.json): none of its files are result files."""
+    return os.path.isfile(os.path.join(path, CORPUS_FILE)) or os.path.isfile(os.path.join(path, MEMORY_FILE))
+
+
 def load_result_files(results_dir: str) -> list:
     """Returns (path, data) for every result file under results_dir."""
     loaded = []
-    if is_request_cache_dir(results_dir):
+    if is_request_cache_dir(results_dir) or is_memory_dir(results_dir):
         return loaded
     for dirpath, dirnames, filenames in os.walk(results_dir):
         # The request cache and memories (build_memory.py) can live inside results_dir; their files are not result files
         dirnames[:] = [d for d in dirnames if not is_request_cache_dir(os.path.join(dirpath, d))
-                       and not os.path.isfile(os.path.join(dirpath, d, CORPUS_FILE))]
+                       and not is_memory_dir(os.path.join(dirpath, d))]
         for filename in sorted(filenames):
             # Only result files; skips the gathered CSV and report saved in the same tree
             if not filename.endswith(".json"):

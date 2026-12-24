@@ -510,3 +510,14 @@ def test_the_documented_command_runs_from_the_repository_root():
     done = subprocess.run(["uv", "run", "python", script, "--help"], cwd=root, env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert "--per-test" in done.stdout
+
+
+def test_a_file_with_another_depth_grid_is_refused_with_a_split(split_source):
+    path = next(split_source.rglob("*CL4000.json"))
+    data = json.loads(path.read_text())
+    data["document_depth_percent_intervals"] = 3
+    for res, d in zip(data["results"], (0.0, 0.5, 1.0, 0.0, 0.5, 1.0)):   # all on the 3-depth grid
+        res["placement_metadata"]["depth"] = d
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="3 depths"):
+        select_steps(str(split_source), [4000], per_test=2, seed=0, split=SPLIT)

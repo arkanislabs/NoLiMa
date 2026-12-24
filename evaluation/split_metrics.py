@@ -15,11 +15,13 @@ DEFAULT_SPLIT_PATH = os.path.join(EVALUATION_DIR, "splits", "depth10_seed0.json"
 
 def filter_to_test(loaded: list, split: Split) -> list:
     """Copies of the (path, data) result files with only the requests at test depths. Files whose test or haystack is
-    not in the split, whose depths are not on the split's grid, or that keep no request are dropped. The input is not changed."""
+    not in the split, with another depth grid than the split's (its n_depths), whose depths are not on that grid, or that keep no request are dropped. The input is not changed."""
     kept = []
     for path, data in loaded:
         haystack = os.path.basename(data.get("haystack_path", ""))
         if data["test_name"] not in split.test or haystack not in split.test[data["test_name"]]:
+            continue
+        if data["document_depth_percent_intervals"] != split.n_depths:   # e.g. a 3-depth smoke run: its indices mean other depths
             continue
         try:
             results = [res for res in data["results"] if split.is_test(data["test_name"], haystack, depth_index(data, res))]
