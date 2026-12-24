@@ -1,14 +1,16 @@
 """
-Compile past memory-tool episodes into WikiTrace memories, one per held-out needle family.
+Compile past memory-tool episodes into WikiTrace memories: one per context length, one fold per held-out needle family.
 
-Each selected episode is rebuilt as a trace and compiled once. A fold's memory is every step but those of its held-out
-family, so an episode is always answered with a memory built without its own family. Folds keep the step and insight ids
-of the whole selection, so one run has the same name in every fold.
+Each length is its own build, from that length's episodes only, and with --split from its train depths only. With
+--per-test 2, each test gets 1 right + 1 wrong episode (2 right when it has no wrong one; anything less is refused).
+Each selected episode is rebuilt as a trace and compiled once. A fold's memory is every step of its length but those
+of its held-out family, so an episode is always answered with a memory built without its own family. The folds of a
+length keep the step and insight ids of that length's selection, so one run has the same name in every fold. The
+memory goes to <out>/<name>/CL<len>/<family>/, with <out>/<name>/memory.json recording the source, the split and each
+fold's fingerprint.
 
 Usage:
-  PYTHONPATH=. uv run python evaluation/build_memory.py --source evaluation/results/<run> --name <memory name> \
-      --lengths 4000 16000 --per-test 2 --seed 0 --compiler deepseek_v4.1_flash_1017_think_compiler_openrouter \
-      --out evaluation/results/memory
+  PYTHONPATH=. uv run python evaluation/build_memory.py --source evaluation/results/deepseek_v4.1_flash_1017_nothink_openrouter_rag_tool_c1000_k1 --name wikitrace_rag_tool_c1000_k1_split10 --lengths 1000 2000 4000 8000 16000 32000 --per-test 2 --seed 0 --split evaluation/splits/depth10_seed0.json --compiler deepseek_v4.1_flash_1017_think_compiler_openrouter
 """
 import argparse
 import asyncio
@@ -27,7 +29,8 @@ from async_api_connector import APIConnector
 from data.book_haystack import BookHaystack
 from embeddings import DEFAULT_EMBEDDING_CACHE_DIR, load_embedder
 from env_utils import expand_env_vars, load_env, redact_secrets
-from request_cache import DEFAULT_REQUEST_CACHE_DIR, RequestCache, cost_summary
+from request_cache import DEFAULT_REQUEST_CACHE_DIR, RequestCache, cost_summary, write_json_atomic
+from splits import Split, depth_index, load_split, usable_for_memory
 from traces import rebuild_trace
 from wikitrace.prompts import compiler_messages, memory_block, outcome_word
 from wikitrace.store import Insight, Step, family, load_corpus, write_corpus
@@ -40,6 +43,7 @@ PORT_COMMIT = "dc06570f2fc69e20d36fede62128a806e35edfcd"   # the WikiTrace commi
 MAX_INSIGHTS = 3
 N_RECOMMENDED = 3
 CONCURRENCY = 8
+MEMORY_FILE = "memory.json"
 
 
 class CompilationError(ValueError):
@@ -48,10 +52,15 @@ class CompilationError(ValueError):
 
 # ---------------------------------------------------------------- selection
 
-def _episodes(source_dir: str, lengths: list[int]) -> tuple[dict[str, list[dict]], set[str]]:
+def length_folder(length: int) -> str:
+    """The folder of a context length, named like the result folders: 1000 -> CL1K, 500 -> CL500."""
+    return f"CL{length // 1000}K" if length % 1000 == 0 else f"CL{length}"
+
+
+def _episodes(source_dir: str, lengths: list[int], split: Optional[Split] = None) -> tuple[dict[str, list[dict]], set[str]]:
     """The usable episodes of each test of a run, in file and episode order, and every test that has a file at one of
     the lengths. Whole-text fallbacks and episodes without model requests have no trace to compile, and a distractor
-    cannot be re-placed."""
+    cannot be re-placed. With a split, the episodes at its test depths are left out."""
     root = Path(source_dir)
     by_test: dict[str, list[dict]] = {}
     tests: set[str] = set()
@@ -60,8 +69,11 @@ def _episodes(source_dir: str, lengths: list[int]) -> tuple[dict[str, list[dict]
         if "results" not in data or data.get("context_length") not in lengths or data.get("distractor"):
             continue
         tests.add(data["test_name"])
+        haystack = os.path.basename(data["haystack_path"])
         for i, result in enumerate(data["results"]):
-            if (result.get("rag") or {}).get("fallback") == "whole_text" or not result.get("turns"):
+            if not usable_for_memory(result):
+                continue
+            if split is not None and split.is_test(data["test_name"], haystack, depth_index(data, result)):
                 continue
             question = data["retrieval_question"].replace("{CHAR}", result.get("selected_character", "{CHAR}"))
             by_test.setdefault(data["test_name"], []).append({
@@ -102,12 +114,16 @@ def _select_for_test(test: str, episodes: list[dict], lengths: list[int], per_te
     return chosen
 
 
-def select_steps(source_dir: str, lengths: list[int], per_test: int, seed: int) -> list[Step]:
+def select_steps(source_dir: str, lengths: list[int], per_test: int, seed: int,
+                 split: Optional[Split] = None) -> list[Step]:
     """`per_test` episodes of each test over all its haystacks and lengths, alternating success and failure where both
-    exist. Each test is drawn from its own generator, so its sample does not depend on the other tests. Ids run from
-    step-0001 over the whole selection, tests in name order. Raises ValueError for a test, or a length, with no usable
-    episode: every test of a held-out family needs recommendations, and such a test would get none."""
-    by_test, tests = _episodes(source_dir, lengths)
+    exist. With a split, only its train depths are drawn from. Each test is drawn from its own generator, so its sample
+    does not depend on the other tests. Ids run from step-0001 over the whole selection, tests in name order. Raises
+    ValueError for a test, or a length, with no usable episode: every test of a held-out family needs recommendations,
+    and such a test would get none. With a single length, a test also needs `per_test` usable episodes and a right one
+    (with per_test 2: 1 right + 1 wrong, or 2 right when it has no wrong one), else ValueError: it would silently get a
+    smaller memory."""
+    by_test, tests = _episodes(source_dir, lengths, split)
     unusable = sorted(tests - set(by_test))
     if unusable:
         raise ValueError(f"No usable episode (answered by search, with a trace) at lengths {lengths} for tests: "
@@ -116,6 +132,14 @@ def select_steps(source_dir: str, lengths: list[int], per_test: int, seed: int) 
     if missing:
         raise ValueError(f"No usable episode at lengths {missing} in {source_dir}: they may have been answered "
                          f"from the whole text, without the search tool")
+    if len(lengths) == 1:
+        short = [f"{test} ({len(episodes)} usable, {sum(e['outcome'] for e in episodes)} right)"
+                 for test, episodes in sorted(by_test.items())
+                 if len(episodes) < per_test or not any(e["outcome"] for e in episodes)]
+        if short:
+            kind = "train episodes" if split is not None else "episodes"
+            raise ValueError(f"At length {lengths[0]}, tests with fewer than {per_test} usable {kind} or no right one: "
+                             f"{', '.join(short)}")
     steps = []
     for test, episodes in sorted(by_test.items()):
         for episode in _select_for_test(test, episodes, lengths, per_test, seed):
@@ -247,6 +271,43 @@ def rebuild_traces(steps: list[Step], source_dir: str, haystack_dir: Optional[st
     return traces
 
 
+def _fold_roots(steps: list[Step], folder: Path) -> dict[str, Path]:
+    """The folder of each held-out family of a selection, refused if one is not empty."""
+    roots = {fam: folder / fam for fam in sorted({s.family for s in steps})}
+    for fam, root in roots.items():
+        if root.exists() and any(root.iterdir()):
+            raise FileExistsError(f"The folder of family {fam} is not empty: {root}")
+    return roots
+
+
+async def _plan_folds(steps: list[Step], roots: dict[str, Path], traces: dict[str, list[dict]],
+                      compilations: dict[str, dict], embed: Callable[[list[str]], Awaitable], meta: dict) -> list[dict]:
+    """The `write_corpus` arguments of each fold of a compiled selection. Recommendations need the embedder, so
+    this can fail on the network: it comes before the first file is written."""
+    insights = make_insights(steps, compilations)
+    questions = {s.test_name: s.question for s in steps}
+    plans = []
+    for fam, root in roots.items():
+        fold = [s for s in steps if s.family != fam]
+        kept = {s.step_id for s in fold}
+        recommendations = {test: await recommend(question, fold, embed)
+                           for test, question in sorted(questions.items()) if family(test) == fam}
+        plans.append({"root": str(root), "steps": fold, "traces": {i: traces[i] for i in kept},
+                      "compilations": {i: compilations[i] for i in kept},
+                      "insights": [i for i in insights if i.source_step in kept],
+                      "recommendations": recommendations, "meta": {**meta, "held_out_family": fam}})
+    return plans
+
+
+def _meta(name: str, source_dir: str, lengths: list[int], per_test: int, seed: int, compiler_meta: dict,
+          split: Optional[Split] = None) -> dict:
+    meta = {"name": name, "source": Path(source_dir).name, "lengths": lengths, "per_test": per_test, "seed": seed,
+            "compiler": compiler_meta, "port_commit": PORT_COMMIT}
+    if split is not None:
+        meta["split"] = {"name": split.name, "sha256": split.sha256}
+    return meta
+
+
 async def build(source_dir: str, name: str, out_dir: str, lengths: list[int], per_test: int, seed: int, connector,
                 embed: Callable[[list[str]], Awaitable], haystack_dir: Optional[str], trace_cache_dir: str,
                 compiler_meta: dict, usage: Optional[list] = None) -> list[str]:
@@ -256,29 +317,60 @@ async def build(source_dir: str, name: str, out_dir: str, lengths: list[int], pe
     steps = select_steps(source_dir, lengths, per_test, seed)
     if not steps:
         raise ValueError(f"No usable episodes of lengths {lengths} in {source_dir}")
-    families = sorted({s.family for s in steps})
-    roots = {fam: Path(out_dir) / name / fam for fam in families}
-    for fam, root in roots.items():
-        if root.exists() and any(root.iterdir()):
-            raise FileExistsError(f"The folder of family {fam} is not empty: {root}")
+    roots = _fold_roots(steps, Path(out_dir) / name)
     traces = rebuild_traces(steps, source_dir, haystack_dir, trace_cache_dir, connector)
     compilations = await compile_all(steps, traces, connector, usage)
-    insights = make_insights(steps, compilations)
-    questions = {s.test_name: s.question for s in steps}
-    # Everything that can fail on the network comes before the first file is written
-    plans = []
-    for fam, root in roots.items():
-        fold = [s for s in steps if s.family != fam]
-        recommendations = {test: await recommend(question, fold, embed)
-                           for test, question in sorted(questions.items()) if family(test) == fam}
-        meta = {"name": name, "held_out_family": fam, "source": Path(source_dir).name, "lengths": lengths,
-                "per_test": per_test, "seed": seed, "compiler": compiler_meta, "port_commit": PORT_COMMIT}
-        plans.append((root, fold, recommendations, meta))
-    for root, fold, recommendations, meta in plans:
-        kept = {s.step_id for s in fold}
-        write_corpus(str(root), fold, {i: traces[i] for i in kept}, {i: compilations[i] for i in kept},
-                     [i for i in insights if i.source_step in kept], recommendations, meta)
-    return [str(root) for root in roots.values()]
+    plans = await _plan_folds(steps, roots, traces, compilations, embed,
+                              _meta(name, source_dir, lengths, per_test, seed, compiler_meta))
+    for plan in plans:
+        write_corpus(**plan)
+    return [plan["root"] for plan in plans]
+
+
+async def build_memory_root(source_dir: str, name: str, out_dir: str, lengths: list[int], per_test: int, seed: int,
+                            connector, embed: Callable[[list[str]], Awaitable], haystack_dir: Optional[str],
+                            trace_cache_dir: str, compiler_meta: dict, split: Optional[Split],
+                            usage: Optional[list] = None) -> str:
+    """Writes one memory per length under `<out_dir>/<name>/`: `CL<len>/<family>/` folds, each length selected from its
+    own episodes only (and from the train depths of `split`), then `memory.json`. Returns `<out_dir>/<name>`.
+
+    Nothing is compiled until every length has a valid selection, every folder is free and every trace is rebuilt.
+    Every length is compiled, and failures raised together, before anything is written."""
+    usage = [] if usage is None else usage
+    if len(set(lengths)) != len(lengths):
+        raise ValueError(f"A length is given twice: {lengths}")
+    base = Path(out_dir) / name
+    if (base / MEMORY_FILE).exists():
+        raise FileExistsError(f"{base / MEMORY_FILE} exists: a memory is built once, into a fresh folder")
+    selections = {length: select_steps(source_dir, [length], per_test, seed, split) for length in lengths}
+    roots = {length: _fold_roots(selections[length], base / length_folder(length)) for length in lengths}
+    traces = {length: rebuild_traces(selections[length], source_dir, haystack_dir, trace_cache_dir, connector)
+              for length in lengths}
+    compilations, failures = {}, []
+    for length in lengths:
+        try:
+            compilations[length] = await compile_all(selections[length], traces[length], connector, usage)
+        except CompilationError as error:
+            failures.append(f"{length_folder(length)}: {error}")
+    if failures:
+        raise CompilationError("\n".join(failures))
+    plans = {length: await _plan_folds(selections[length], roots[length], traces[length], compilations[length], embed,
+                                       _meta(name, source_dir, [length], per_test, seed, compiler_meta, split))
+             for length in lengths}
+    manifest = {"name": name, "source": Path(source_dir).name,
+                "split": {"name": split.name, "sha256": split.sha256} if split is not None else None,
+                "per_test": per_test, "seed": seed, "compiler": compiler_meta, "port_commit": PORT_COMMIT, "lengths": {}}
+    for length in lengths:
+        for plan in plans[length]:
+            write_corpus(**plan)
+        steps = selections[length]
+        manifest["lengths"][str(length)] = {
+            "folder": length_folder(length),
+            "families": {Path(plan["root"]).name: load_corpus(plan["root"]).fingerprint for plan in plans[length]},
+            "two_successes": sorted(t for t in {s.test_name for s in steps}
+                                    if all(s.outcome for s in steps if s.test_name == t))}
+    write_json_atomic(str(base / MEMORY_FILE), manifest, indent=2)
+    return str(base)
 
 
 # ---------------------------------------------------------------- CLI
@@ -286,9 +378,14 @@ async def build(source_dir: str, name: str, out_dir: str, lengths: list[int], pe
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--source", required=True, help="Result folder of a memory-tool run, e.g. evaluation/results/<run>")
-    parser.add_argument("--name", required=True, help="Memory name: the folders go to <out>/<name>/<family>/")
-    parser.add_argument("--lengths", type=int, nargs="+", required=True, help="Context lengths to take episodes from")
-    parser.add_argument("--per-test", type=int, required=True, help="Episodes per test, over all its haystacks and lengths")
+    parser.add_argument("--name", required=True,
+                        help="Memory name: the folds go to <out>/<name>/CL<len>/<family>/, next to <out>/<name>/memory.json")
+    parser.add_argument("--lengths", type=int, nargs="+", required=True,
+                        help="Context lengths: one memory each, from that length's episodes only")
+    parser.add_argument("--per-test", type=int, required=True, help="Episodes per test and length, over its haystacks")
+    parser.add_argument("--split", default=None,
+                        help="Split file (evaluation/splits/*.json): only its train depths are used. Required with "
+                             "more than one length")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--compiler", required=True, help="Model config name (without .json) of the compiler")
     parser.add_argument("--out", default=DEFAULT_OUT_DIR, help="Folder that holds the memories")
@@ -300,6 +397,9 @@ def main() -> None:
     parser.add_argument("--request-cache-dir", default=DEFAULT_REQUEST_CACHE_DIR, help="Request cache of the compiler")
     parser.add_argument("--embedding-cache-dir", default=DEFAULT_EMBEDDING_CACHE_DIR)
     args = parser.parse_args()
+    if len(args.lengths) > 1 and args.split is None:
+        parser.error("--split is required with more than one length")
+    split = load_split(args.split) if args.split else None
 
     load_env()
     config_path = os.path.join(args.model_configs_dir, args.compiler + ".json")
@@ -309,14 +409,20 @@ def main() -> None:
                              **expand_env_vars(raw_config, source=config_path))
     embedder = load_embedder(EMBEDDING_CONFIG, args.model_configs_dir, args.embedding_cache_dir)
     usage: list = []
-    folds = asyncio.run(build(
+    root = asyncio.run(build_memory_root(
         args.source, args.name, args.out, args.lengths, args.per_test, args.seed, connector, embedder.embed,
-        args.haystack_dir, args.trace_cache_dir, redact_secrets(raw_config), usage))
+        args.haystack_dir, args.trace_cache_dir, redact_secrets(raw_config), split, usage))
     print(cost_summary(usage))
-    for fold in folds:
-        corpus = load_corpus(fold)
-        print(f"{fold}: {len(corpus.steps)} steps, {len(corpus.insights)} insights, "
-              f"{connector.token_count(memory_block(corpus.insights))} tokens in the memory block")
+    manifest = json.loads((Path(root) / MEMORY_FILE).read_text())
+    for entry in manifest["lengths"].values():
+        if entry["two_successes"]:
+            print(f"{entry['folder']}: 2 right runs for {len(entry['two_successes'])} tests (no wrong one): "
+                  f"{', '.join(entry['two_successes'])}")
+        for fam in entry["families"]:
+            fold = str(Path(root) / entry["folder"] / fam)
+            corpus = load_corpus(fold)
+            print(f"{fold}: {len(corpus.steps)} steps, {len(corpus.insights)} insights, "
+                  f"{connector.token_count(memory_block(corpus.insights))} tokens in the memory block")
 
 
 if __name__ == "__main__":

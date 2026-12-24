@@ -12,7 +12,7 @@ import os
 import sys
 from collections import defaultdict
 
-from splits import depth_index, make_split, test_names
+from splits import depth_index, make_split, test_names, usable_for_memory
 
 
 def render(split: dict) -> str:
@@ -49,7 +49,7 @@ def source_table(split: dict, source: str) -> list:
                 if depth_index(data, res) in test_depths:
                     n_test[length] += 1
                     n_right[length] += res["metric"] == 1
-                elif res.get("turns") and res.get("rag", {}).get("fallback") != "whole_text" and res["metric"] != 1:
+                elif usable_for_memory(res) and res["metric"] != 1:
                     wrong_train[length].add(test)
     return [(length, n_test[length], n_right[length] / n_test[length] if n_test[length] else float("nan"),
              len(tests[length] - wrong_train[length])) for length in sorted(tests)]

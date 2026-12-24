@@ -56,6 +56,11 @@ def load_split(path: str) -> Split:
     return Split(name=data["name"], sha256=hashlib.sha256(raw).hexdigest(), n_depths=data["n_depths"], test=data["test"])
 
 
+def usable_for_memory(res: dict) -> bool:
+    """An episode the memory can be compiled from: it has model turns and was not answered from the whole text."""
+    return bool(res.get("turns")) and (res.get("rag") or {}).get("fallback") != "whole_text"
+
+
 def depth_index(data: dict, res: dict) -> int:
     """The index in the depth grid of a result's depth, which is stored as a float."""
     grid = np.linspace(data["document_depth_percent_min"], data["document_depth_percent_max"],

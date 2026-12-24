@@ -9,8 +9,9 @@ import numpy as np
 import pytest
 
 import build_memory
-from build_memory import CompilationError, build, compile_step, recommend, select_steps
+from build_memory import CompilationError, build, build_memory_root, compile_step, recommend, select_steps
 from request_cache import RequestCache, request_key
+from splits import Split
 from wikitrace.store import Step, family, load_corpus
 
 TRACE = [{"role": "system", "content": "sys"}, {"role": "user", "content": "task"},
@@ -18,17 +19,20 @@ TRACE = [{"role": "system", "content": "sys"}, {"role": "user", "content": "task
 
 
 def write_result(root, test, haystack, length, outcomes, fallback_at=(), no_turns_at=()):
-    """A result file of one test, haystack and length: one episode per outcome (1 or 0)."""
+    """A result file of one test, haystack and length: one episode per outcome (1 or 0), episode i at depth index i of
+    a 26-depth grid (stored as a float, as the runner does)."""
     results = []
     for i, metric in enumerate(outcomes):
         results.append({"metric": metric, "selected_character": "Yuki",
+                        "placement_metadata": {"depth": round(i * 0.04, 2)},
                         "turns": [] if i in no_turns_at else [{"request_hash": f"h{i}"}],
                         "rag": {"fallback": "whole_text"} if i in fallback_at else {"mode": "tool"}})
     folder = Path(root) / f"CL{length // 1000}K" / test
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"m_{haystack}_CL{length}.json").write_text(json.dumps({
         "test_name": test, "retrieval_question": f"Which character has been to {test}?", "context_length": length,
-        "haystack_path": f"../data/haystack/{haystack}.txt", "results": results}))
+        "haystack_path": f"../data/haystack/{haystack}.txt", "document_depth_percent_min": 0.0,
+        "document_depth_percent_max": 100.0, "document_depth_percent_intervals": 26, "results": results}))
 
 
 def compilation(outcome=True, n_insights=2):
@@ -344,6 +348,156 @@ def test_a_length_without_a_usable_episode_raises(source, tmp_path, rebuilt):
     with pytest.raises(ValueError, match="500"):
         do_build(source, tmp_path, FakeConnector(compilation()), lengths=[500, 4000])
     assert rebuilt == []
+
+
+# ---------------------------------------------------------------- one memory per length, from train only
+
+TESTS = [f"{fam}Inv_T0{t}_C02_onehop" for fam in FAMILIES for t in (1, 2)]
+TEST_DEPTHS = [0, 1, 2, 3]   # of each test and book; train: depth 4 and up
+SPLIT = Split(name="depth4_test", sha256="f" * 64, n_depths=26,
+              test={test: {"book_1.txt": TEST_DEPTHS} for test in TESTS})
+
+
+@pytest.fixture
+def split_source(tmp_path):
+    """Every test at 1K and 4K: right and wrong at the test depths 0-3, then a right (4) and a wrong (5) train episode."""
+    root = tmp_path / "run"
+    for test in TESTS:
+        for length in (1000, 4000):
+            write_result(root, test, "book_1", length, [1, 0, 1, 0, 1, 0])
+    (tmp_path / "book_1.txt").write_text("a book")
+    return root
+
+
+def do_build_root(source, tmp_path, connector, **kwargs):
+    options = dict(source_dir=str(source), name="mem", out_dir=str(tmp_path / "out"), lengths=[1000, 4000],
+                   per_test=2, seed=0, connector=connector, embed=fake_embed, haystack_dir=str(tmp_path),
+                   trace_cache_dir=str(tmp_path / "trace_cache"), compiler_meta={"model": "m"}, split=SPLIT)
+    options.update(kwargs)
+    return run(build_memory_root(**options))
+
+
+def folds_of(root):
+    return sorted(p for p in Path(root).glob("CL*/*") if p.is_dir())
+
+
+def test_select_steps_with_a_split_drops_the_test_depths(split_source):
+    steps = select_steps(str(split_source), [4000], per_test=2, seed=0, split=SPLIT)
+    assert len(steps) == 2 * len(TESTS)
+    assert {s.index for s in steps} == {4, 5}
+    assert all(sorted(s.outcome for s in steps if s.test_name == t) == [False, True] for t in TESTS)
+
+
+def test_memory_never_holds_a_test_depth(split_source, tmp_path, rebuilt):
+    root = do_build_root(split_source, tmp_path, FakeConnector(unique_compilation))
+    assert sorted({i for _, i, _ in rebuilt}) == [4, 5]
+    for fold in folds_of(root):
+        corpus = load_corpus(str(fold))
+        assert corpus.steps and all(s.index >= len(TEST_DEPTHS) for s in corpus.steps)
+        for path in fold.rglob("*.jsonl"):
+            assert not [i for i in TEST_DEPTHS for t in TESTS if unique_text(t, i) in path.read_text()]
+
+
+def test_each_length_is_built_from_itself_only(split_source, tmp_path, rebuilt):
+    connector = FakeConnector(unique_compilation)
+    root = do_build_root(split_source, tmp_path, connector)
+    assert sorted(p.name for p in Path(root).iterdir()) == ["CL1K", "CL4K", "memory.json"]
+    for folder, length in (("CL1K", 1000), ("CL4K", 4000)):
+        folds = sorted(p.name for p in (Path(root) / folder).iterdir())
+        assert folds == FAMILIES
+        for fam in folds:
+            corpus = load_corpus(str(Path(root) / folder / fam))
+            assert {s.length for s in corpus.steps} == {length}
+            assert all(s.source.startswith(f"{folder}/") for s in corpus.steps)
+            assert corpus.meta["lengths"] == [length] and corpus.meta["held_out_family"] == fam
+        # each length is its own build: its ids start at step-0001
+        ids = sorted({s.step_id for fam in folds for s in load_corpus(str(Path(root) / folder / fam)).steps})
+        assert ids[0] == "step-0001" and len(ids) == 2 * len(TESTS)
+    assert len(connector.calls) == 2 * 2 * len(TESTS)
+
+
+def test_two_successes_when_a_test_has_no_failure_at_that_length(split_source, tmp_path, rebuilt):
+    # wrong only at the test depths of 1K: its train episodes (4, 5) are both right; 4K keeps its wrong train episode
+    write_result(split_source, "0401Inv_T01_C02_onehop", "book_1", 1000, [1, 0, 1, 0, 1, 1, 1])
+    root = do_build_root(split_source, tmp_path, FakeConnector(unique_compilation))
+    manifest = json.loads((Path(root) / "memory.json").read_text())
+    assert manifest["lengths"]["1000"]["two_successes"] == ["0401Inv_T01_C02_onehop"]
+    assert manifest["lengths"]["4000"]["two_successes"] == []
+    steps = [s for s in load_corpus(str(Path(root) / "CL1K" / "0402")).steps if s.test_name == "0401Inv_T01_C02_onehop"]
+    assert [s.outcome for s in steps] == [True, True] and {s.length for s in steps} == {1000}
+
+
+@pytest.mark.parametrize("outcomes, fallback_at", [
+    ([1, 0, 1, 0, 1], ()),           # one train episode
+    ([1, 0, 1, 0, 1, 0], (5,)),      # two, but one answered from the whole text
+    ([1, 0, 1, 0, 0, 0], ()),        # two train episodes, both wrong
+])
+def test_a_test_without_two_train_episodes_or_any_success_is_refused(split_source, tmp_path, rebuilt, outcomes,
+                                                                     fallback_at):
+    write_result(split_source, "0402Inv_T02_C02_onehop", "book_1", 4000, outcomes, fallback_at=fallback_at)
+    with pytest.raises(ValueError, match=r"(?s)(4000.*0402Inv_T02_C02_onehop|0402Inv_T02_C02_onehop.*4000)"):
+        select_steps(str(split_source), [4000], per_test=2, seed=0, split=SPLIT)
+    connector = FakeConnector(unique_compilation)
+    with pytest.raises(ValueError, match="0402Inv_T02_C02_onehop"):
+        do_build_root(split_source, tmp_path, connector)
+    assert connector.calls == [] and rebuilt == [] and not (tmp_path / "out").exists()
+
+
+def test_memory_json_records_split_source_and_fold_fingerprints(split_source, tmp_path, rebuilt):
+    root = do_build_root(split_source, tmp_path, FakeConnector(unique_compilation))
+    assert root == str(tmp_path / "out" / "mem")
+    manifest = json.loads((Path(root) / "memory.json").read_text())
+    assert manifest["name"] == "mem" and manifest["source"] == "run"
+    assert manifest["split"] == {"name": "depth4_test", "sha256": "f" * 64}
+    assert manifest["per_test"] == 2 and manifest["seed"] == 0 and manifest["compiler"] == {"model": "m"}
+    assert manifest["port_commit"] == build_memory.PORT_COMMIT
+    assert sorted(manifest["lengths"]) == ["1000", "4000"]
+    for length, folder in (("1000", "CL1K"), ("4000", "CL4K")):
+        entry = manifest["lengths"][length]
+        assert entry["folder"] == folder
+        assert entry["families"] == {fam: load_corpus(str(Path(root) / folder / fam)).fingerprint for fam in FAMILIES}
+    assert all(load_corpus(str(f)).meta["split"] == manifest["split"] for f in folds_of(root))
+    assert str(tmp_path) not in json.dumps(manifest)
+
+
+def test_nothing_is_written_until_every_length_has_compiled(split_source, tmp_path, monkeypatch):
+    def rebuild(data, i, cache_dir, encode, decode, haystack):   # the trace text names the length too
+        return [*TRACE[:2], {"role": "assistant", "content": f"trace-text-{data['test_name']}-{i}-L{data['context_length']}"}]
+
+    monkeypatch.setattr(build_memory, "rebuild_trace", rebuild)
+    connector = FakeConnector(lambda user: "garbage" if "0405Inv_T01_C02_onehop" in user and "-L1000" in user
+                              else unique_compilation(user))
+    with pytest.raises(CompilationError, match=r"(?s)CL1K.*2 of 12"):
+        do_build_root(split_source, tmp_path, connector)
+    assert len(connector.calls) == 2 * 2 * len(TESTS)   # the later length still compiled before the failures are raised
+    assert not (tmp_path / "out").exists()
+
+
+def test_an_occupied_folder_of_a_later_length_is_refused_before_compiling(split_source, tmp_path, rebuilt):
+    taken = tmp_path / "out" / "mem" / "CL4K" / "0402"
+    taken.mkdir(parents=True)
+    (taken / "x").write_text("x")
+    connector = FakeConnector(unique_compilation)
+    with pytest.raises(FileExistsError, match="0402"):
+        do_build_root(split_source, tmp_path, connector)
+    assert connector.calls == [] and rebuilt == []
+    assert sorted(p.name for p in (tmp_path / "out" / "mem").iterdir()) == ["CL4K"]
+
+
+def test_a_built_memory_is_not_built_again(split_source, tmp_path, rebuilt):
+    do_build_root(split_source, tmp_path, FakeConnector(unique_compilation))
+    connector = FakeConnector(unique_compilation)
+    with pytest.raises(FileExistsError, match="memory.json"):
+        do_build_root(split_source, tmp_path, connector)
+    assert connector.calls == []
+
+
+def test_the_cli_needs_a_split_for_more_than_one_length(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["build_memory.py", "--source", "x", "--name", "m", "--lengths", "1000", "2000",
+                                     "--per-test", "2", "--compiler", "c"])
+    with pytest.raises(SystemExit):
+        build_memory.main()
+    assert "--split" in capsys.readouterr().err
 
 
 def test_the_documented_command_runs_from_the_repository_root():

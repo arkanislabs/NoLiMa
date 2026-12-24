@@ -83,3 +83,22 @@ def test_depth_index_maps_float_depths():
     one = {"document_depth_percent_min": 0, "document_depth_percent_max": 0, "document_depth_percent_intervals": 2}
     with pytest.raises(ValueError):
         depth_index(one, {"placement_metadata": {"depth": 0.0}})
+
+
+def test_usable_for_memory_needs_turns_and_no_whole_text_fallback():
+    from splits import usable_for_memory
+    assert usable_for_memory({"turns": [{"request_hash": "h"}], "rag": {"mode": "tool"}})
+    assert usable_for_memory({"turns": [{"request_hash": "h"}], "rag": None})
+    assert not usable_for_memory({"turns": [], "rag": {"mode": "tool"}})
+    assert not usable_for_memory({"turns": [{"request_hash": "h"}], "rag": {"fallback": "whole_text"}})
+
+
+def test_make_split_source_table_tolerates_a_result_without_rag(tmp_path):
+    from make_split import source_table
+    data = {"test_name": "t", "haystack_path": "../h/b.txt", "context_length": 1000, "document_depth_percent_min": 0,
+            "document_depth_percent_max": 100, "document_depth_percent_intervals": 26,
+            "results": [{"metric": 0, "turns": [{}], "rag": None, "placement_metadata": {"depth": 0.04}},
+                        {"metric": 1, "turns": [{}], "rag": None, "placement_metadata": {"depth": 0.0}}]}
+    (tmp_path / "r.json").write_text(json.dumps(data))
+    split = {"test": {"t": {"b.txt": [0]}}}
+    assert source_table(split, str(tmp_path)) == [(1000, 1, 1.0, 0)]
