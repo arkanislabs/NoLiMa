@@ -79,3 +79,11 @@ def test_memory_run_borrows_only_250_and_500_from_its_source():
 def test_a_run_with_its_own_250_does_not_borrow():
     mem = summarize_runs(memory_loaded(own_250=True))["mem"]
     assert mem["base_from"] is None and mem["base"] == 0.5 and mem["base_lengths_present"] == [250, 1000]
+
+
+def test_a_memory_run_borrows_only_for_its_own_tests():
+    loaded = [("a250.json", data_for(run="src", length=250, test="t", metrics=(1, 1, 1, 1))),
+              ("b250.json", data_for(run="src", length=250, test="u", metrics=(0, 0, 0, 0))),
+              ("m1k.json", data_for(run="mem", length=1000, test="t", metrics=(1, 0, 0, 0), source="src"))]
+    mem = summarize_runs(loaded)["mem"]
+    assert mem["base"] == 1.0   # test t only: not averaged with the source's test u

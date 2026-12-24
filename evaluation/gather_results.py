@@ -314,7 +314,7 @@ def borrowed_base_scores(summary: dict, summaries: dict) -> dict:
     if source is None or any(length in summary["length_stats"] for length in BASE_LENGTHS[:2]):
         return {}
     return {test: {length: float(np.mean(per_length[length])) for length in BASE_LENGTHS[:2] if length in per_length}
-            for test, per_length in source["test_scores"].items()}
+            for test, per_length in source["test_scores"].items() if test in summary["test_scores"]}
 
 
 def set_base(summary: dict, borrowed: dict) -> None:
