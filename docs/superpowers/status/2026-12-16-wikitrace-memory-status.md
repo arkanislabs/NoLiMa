@@ -1,8 +1,30 @@
-# WikiTrace memory: where the work stands (2026-12-23)
+# WikiTrace memory: where the work stands (2026-12-24)
+
+## Update 2026-12-24: train/test split
+Plan: `docs/superpowers/plans/2026-12-24-train-test-split.md`. Spec: `docs/superpowers/specs/2026-12-24-train-test-split-design.md`. It supersedes the sampling and memory parts below.
+
+- **Done (code, no API):**
+  - The split `evaluation/splits/depth10_seed0.json`: 10 of 26 depths per test and haystack are the test set.
+  - The runner's `split:`.
+  - `build_memory.py --split`: one memory per length from the train depths, with `memory.json`.
+  - `memory_for`: each run gets the fold of its length and family, checked against the split.
+  - The C configs use the split. 32K leaves out `rand_book_5`, which A doesn't have at 32K.
+  - The report has a "Test split" section for every run. C and D borrow A's 250/500 for their base score.
+  - `compare_runs.py --split`.
+- **A on the test set:** 1K 93.7, 2K 80.2, 4K 68.6, 8K 52.5, 16K 38.7, 32K 29.8.
+- **2 right runs instead of right + wrong:** 13 tests at 1K and 3 at 2K, because they have no wrong train run.
+- **Void:** the 4K + 16K memory (`wikitrace_rag_tool_c1000_k1_label`, only in ../NoLiMa-2) and the 7-depth smoke test of C.
+- **Next, GATE G (user):**
+  - build `results/memory/wikitrace_rag_tool_c1000_k1_split10` (696 compilations, about $0.60) with the command in `build_memory.py`'s docstring;
+  - then a smoke test of C at 4K (1 haystack × 2 tests, about $0.02);
+  - then GATE B (the 4K pilot of C).
+- **Records:** go in `experiments/<name>/record.md`.
+
+## Before 2026-12-24
 
 Plan: `docs/superpowers/plans/2026-12-16-wikitrace-memory.md`. Spec: `docs/superpowers/specs/2026-12-16-wikitrace-memory-design.md`.
 Full decision record (rulings, review rounds, deferred minor findings): `2026-12-16-wikitrace-memory-ledger.md` next to this file.
-Branch `wikitrace-memory`, not pushed. `memory-tool-hint` must not change.
+Branch `wikitrace-memory`, pushed to origin. `memory-tool-hint` must not change.
 
 ## Done
 | Plan task | What | Commits |

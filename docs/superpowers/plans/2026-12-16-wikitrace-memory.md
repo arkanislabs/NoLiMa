@@ -1,5 +1,12 @@
 # WikiTrace Memory for the NoLiMa Memory Tool: Implementation Plan
 
+> **Superseded in part (2026-12-24)** by `2026-12-24-train-test-split.md` and its spec, `../specs/2026-12-24-train-test-split-design.md`:
+> - **Sampling:** C and D run the test depths of `evaluation/splits/depth10_seed0.json` (10 of 26 per test and haystack), not `depth_sample: 7`.
+> - **Memory:** one memory per context length, built from that length's train depths only. Each test gets 1 right + 1 wrong run, or 2 right when it has no wrong one. The root is `results/memory/wikitrace_rag_tool_c1000_k1_split10/` (`CL<len>/<family>/` + `memory.json`). Task 5's 4K + 16K memory and Task 6's 7-depth smoke test are void.
+> - **250 and 500** are still never run for C and D: they would only repeat A's whole-text requests. The report borrows A's 250/500 for their base score.
+> - **Records:** each reviewed stage gets `experiments/<name>/record.md` (sred-evidence format), not an entry in `evaluation/results/experiment_log.md` (removed).
+> - Tasks 7 and 8 below still hold, with these changes.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add two memory setups to the NoLiMa memory tool and measure them stage by stage against the memory-tool run, reporting gain and regression: **C, insights only** and **D, full WikiTrace with descent**.
