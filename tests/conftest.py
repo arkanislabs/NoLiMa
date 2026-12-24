@@ -167,15 +167,16 @@ def write_fold(root, held_out="0401", tests=(MEMORY_TEST,), meta_family=None, ra
                  {"held_out_family": meta_family or held_out})
 
 
-def write_memory(root, lengths=(200,), families=("0401",), split=None, **fold):
+def write_memory(root, lengths=(200,), families=("0401",), split=None, per_length=None, **fold):
     """Writes a memory root at `root`: a fold without each of `families` under `CL<length>/` for each of `lengths`, and the
-    `memory.json` that lists them (built on `split`, a `Split`, if given). `fold` shapes every fold (see `write_fold`).
+    `memory.json` that lists them (built on `split`, a `Split`, if given). `fold` shapes every fold (see `write_fold`); `per_length` maps a length to fold arguments
+    that replace `fold`'s for that length, so two lengths can differ.
     The tester's default context length is 200."""
     from wikitrace.store import MEMORY_FILE, length_folder, load_corpus
     entries = {}
     for length in lengths:
         for fam in families:
-            write_fold(root / length_folder(length) / fam, fam, **fold)
+            write_fold(root / length_folder(length) / fam, fam, **{**fold, **(per_length or {}).get(length, {})})
         entries[str(length)] = {"folder": length_folder(length), "two_successes": [],
                                 "families": {fam: load_corpus(str(root / length_folder(length) / fam)).fingerprint
                                              for fam in families}}

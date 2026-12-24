@@ -629,14 +629,18 @@ def test_memory_source_is_logged(make_tester, fake_embedder, search_model, memor
 
 
 def test_a_run_uses_the_fold_of_its_own_length(make_tester, fake_embedder, search_model, tmp_path):
-    write_memory(tmp_path / "short", lengths=(100, 200), insight_note=" Marker.")
+    write_memory(tmp_path / "short", lengths=(100, 200),
+                 per_length={100: {"insight_note": " MarkerHundred."}, 200: {"insight_note": " MarkerTwoHundred."}})
     rag = dataclasses.replace(SEARCH_RAG, memory=str(tmp_path / "short"))
-    results = make_tester(str(tmp_path / "run"), rag=rag, search_model=search_model[0], test_name=MEMORY_TEST).evaluate()
-    assert len(results) == 3
+    model, bodies = search_model
+    make_tester(str(tmp_path / "run"), rag=rag, search_model=model, test_name=MEMORY_TEST).evaluate()
+    (prompt,) = set(first_turn_prompts(bodies))
+    assert "MarkerTwoHundred" in prompt and "MarkerHundred" not in prompt
     (result_file,) = (tmp_path / "run").iterdir()
     from wikitrace.store import load_corpus
-    assert json.loads(result_file.read_text())["rag"]["memory_fingerprint"] == \
-        load_corpus(str(tmp_path / "short" / "CL200" / "0401")).fingerprint
+    fingerprints = [load_corpus(str(tmp_path / "short" / f"CL{n}" / "0401")).fingerprint for n in (100, 200)]
+    assert fingerprints[0] != fingerprints[1]
+    assert json.loads(result_file.read_text())["rag"]["memory_fingerprint"] == fingerprints[1]
 
 
 def test_a_memory_without_the_runs_length_is_refused(make_tester, fake_embedder, search_model, tmp_path):
