@@ -613,3 +613,9 @@ def test_a_test_missing_from_the_split_fails_before_any_request(make_tester, sen
     with pytest.raises(KeyError, match="'t'"):
         make_tester(str(tmp_path / "run"), split=split)
     assert sent == []
+
+
+def test_a_split_made_for_another_depth_grid_is_refused(make_tester, tmp_path):
+    split = Split(name="s", sha256="abc", n_depths=26, test={"t": {"book.txt": [0, 1]}})
+    with pytest.raises(ValueError, match="26 depths.*has 3"):
+        make_tester(str(tmp_path / "run"), split=split)

@@ -210,6 +210,8 @@ class NoLiMa_Tester:
         self.depth_sample_seed = depth_sample_seed
         if split is not None and depth_sample is not None:
             raise ValueError("split and depth_sample cannot be combined")
+        if split is not None and split.n_depths != document_depth_percent_intervals:
+            raise ValueError(f"split {split.name} is for {split.n_depths} depths, but the run has {document_depth_percent_intervals}")
         self.split = split
         # Looked up here so a test or haystack missing from the split fails before any request
         self.split_depths = None if split is None else split.test_depths(test_name, os.path.basename(haystack_path))
